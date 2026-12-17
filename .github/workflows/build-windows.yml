@@ -22,10 +22,19 @@ jobs:
         run: |
           git clone --depth 1 --branch "$env:GITHUB_REF_NAME" "https://x-access-token:${env:GH_TOKEN}@github.com/${env:GITHUB_REPOSITORY}.git" .
 
-      - name: Setup MSVC Developer Environment
+      - name: Setup MSVC Developer Environment & Ninja
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
+
+      - name: Ensure Ninja is installed
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ninja -ErrorAction SilentlyContinue)) {
+            choco install -y ninja
+          }
+          ninja --version
+          cl
 
       - name: Fetch Blender 4.5 win64_vc17 Precompiled Libraries
         shell: pwsh
@@ -37,10 +46,11 @@ jobs:
         shell: pwsh
         run: |
           cmake -S third_party/blender -B build/blender `
-            -G "Visual Studio 17 2022" -A x64 `
+            -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
             -C cmake/hammerpp_blender_win.cmake `
             -DLIBDIR="$PWD/third_party/blender/lib/windows_x64"
-          cmake --build build/blender --config Release --target INSTALL -- /m
+          ninja -C build/blender install
 
       - name: Build Clean-Room C++20 source_core (vbsp/vvis/vrad + _source_core.pyd)
         shell: pwsh
@@ -50,23 +60,24 @@ jobs:
           & "$pyDir/bin/python.exe" -m pip install --quiet pybind11
           $pybindDir = (& "$pyDir/bin/python.exe" -c "import pybind11; print(pybind11.get_cmake_dir())").Trim()
           cmake -S source_core -B build/source_core `
-            -G "Visual Studio 17 2022" -A x64 `
+            -G Ninja `
+            -DCMAKE_BUILD_TYPE=Release `
             -DPython_EXECUTABLE="$pyDir/bin/python.exe" `
             -Dpybind11_DIR="$pybindDir" `
             -DZLIB_ROOT="$zlibDir"
-          cmake --build build/source_core --config Release -- /m
-          ./build/source_core/Release/source_core_tests.exe
+          ninja -C build/source_core
+          ./build/source_core/source_core_tests.exe
 
       - name: Package Portable BlenderSmashing++-windows-x64.zip
         shell: pwsh
         run: |
           $stage = "dist/BlenderSmashing++-windows-x64"
           New-Item -ItemType Directory -Force -Path "$stage/bin", "$stage/build/source_core" | Out-Null
-          Copy-Item -Recurse -Force "build/blender/bin/Release/*" "$stage/bin/"
-          Copy-Item -Force "build/source_core/Release/_source_core*.pyd" "$stage/build/source_core/"
-          Copy-Item -Force "build/source_core/Release/vbsp.exe" "$stage/build/source_core/"
-          Copy-Item -Force "build/source_core/Release/vvis.exe" "$stage/build/source_core/"
-          Copy-Item -Force "build/source_core/Release/vrad.exe" "$stage/build/source_core/"
+          Copy-Item -Recurse -Force "build/blender/bin/*" "$stage/bin/"
+          Copy-Item -Force "build/source_core/_source_core*.pyd" "$stage/build/source_core/"
+          Copy-Item -Force "build/source_core/vbsp.exe" "$stage/build/source_core/"
+          Copy-Item -Force "build/source_core/vvis.exe" "$stage/build/source_core/"
+          Copy-Item -Force "build/source_core/vrad.exe" "$stage/build/source_core/"
           Copy-Item -Recurse -Force "hammerpp_app" "$stage/hammerpp_app"
           Copy-Item -Force "LICENSE", "README.md" "$stage/"
 
