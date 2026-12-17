@@ -1,6 +1,7 @@
 import glob
 import os
 import bpy
+import numpy as np
 
 try:
     import _source_core as sc
@@ -517,15 +518,8 @@ def _try_load_real_vtf_image(mat_name: str):
         w, h = int(vtf.width), int(vtf.height)
         raw = vtf.rgba_bytes()
         img = bpy.data.images.new(name=img_key, width=w, height=h, alpha=True)
-        inv = 1.0 / 255.0
-        row_bytes = w * 4
-        floats = [0.0] * (w * h * 4)
-        for y in range(h):
-            src_off = (h - 1 - y) * row_bytes
-            dst_off = y * row_bytes
-            for i in range(row_bytes):
-                floats[dst_off + i] = raw[src_off + i] * inv
-        img.pixels.foreach_set(floats)
+        arr = np.frombuffer(raw, dtype=np.uint8).reshape((h, w, 4))[::-1].astype(np.float32) * (1.0 / 255.0)
+        img.pixels.foreach_set(arr.ravel())
         return img, is_alpha, is_nocull
     except Exception:
         return None, False, False

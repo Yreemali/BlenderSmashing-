@@ -83,6 +83,81 @@ def _build_brush_object(solid, name: str, collection, parent_classname="worldspa
     return obj
 
 
+def _build_merged_brushes_object(solids, name: str, collection, parent_classname="worldspawn", entity_id=0):
+    """Fast bulk mesh builder: packs many Source solids into 1 GPU-friendly Blender Mesh (zero bmesh overhead)."""
+    mesh = bpy.data.meshes.new(name)
+    mat_index_map = {}
+    verts = []
+    faces = []
+    face_mats = []
+    uvs_flat = []
+    chunk_solids_meta = []
+
+    for solid in solids:
+        sides_meta = []
+        for side in solid.sides:
+            pts = side.winding.pts
+            if len(pts) < 3:
+                continue
+            mat = _ensure_material(side.material)
+            m_idx = mat_index_map.get(mat.name)
+            if m_idx is None:
+                m_idx = len(mesh.materials)
+                mat_index_map[mat.name] = m_idx
+                mesh.materials.append(mat)
+
+            tex_w, tex_h = textures.get_material_tex_size(mat)
+            base_v = len(verts)
+            rev_pts = list(reversed(pts))
+            for p in rev_pts:
+                verts.append((p.x, p.y, p.z))
+                uv = side.uv.compute_uv(p, tex_w, tex_h)
+                uvs_flat.append(uv.x)
+                uvs_flat.append(1.0 - uv.y)
+            faces.append(tuple(range(base_v, base_v + len(rev_pts))))
+            face_mats.append(m_idx)
+
+            sides_meta.append({
+                "id": side.id,
+                "pts": [[p.x, p.y, p.z] for p in side.plane.pts],
+                "material": side.material,
+                "uaxis": side.uv.uaxis.format(),
+                "vaxis": side.uv.vaxis.format(),
+                "rotation": side.uv.rotation,
+                "lightmapscale": side.uv.lightmap_scale,
+                "smoothing_groups": side.uv.smoothing_groups,
+            })
+        if sides_meta:
+            chunk_solids_meta.append({"id": solid.id, "sides": sides_meta})
+
+    mesh.from_pydata(verts, [], faces)
+    if face_mats and len(mesh.polygons) == len(face_mats):
+        mesh.polygons.foreach_set("material_index", face_mats)
+    uv_layer = mesh.uv_layers.new(name="Valve220")
+    if len(uvs_flat) == len(uv_layer.data) * 2:
+        uv_layer.data.foreach_set("uv", uvs_flat)
+    mesh.update()
+
+    obj = bpy.data.objects.new(name, mesh)
+    collection.objects.link(obj)
+    obj["source_type"] = "brush"
+    obj["source_id"] = solids[0].id if solids else 0
+    obj["source_classname"] = parent_classname
+    obj["source_entity_id"] = entity_id
+    obj["source_chunk_solids_json"] = json.dumps(chunk_solids_meta)
+
+    cls_l = (parent_classname or "worldspawn").lower()
+    if cls_l == "worldspawn":
+        obj.color = (0.0, 0.85, 0.85, 1.0)
+    elif cls_l == "func_detail":
+        obj.color = (0.15, 0.90, 0.25, 1.0)
+    elif cls_l.startswith("trigger_"):
+        obj.color = (0.95, 0.82, 0.12, 1.0)
+    else:
+        obj.color = (0.25, 0.85, 0.55, 1.0)
+    return obj
+
+
 def _build_disp_object(disp, quad_pts, face_normal, name: str, material: str, collection, side_uv=None):
     verts = disp.build_vertices(quad_pts, face_normal)
     sv = disp.side_verts()
@@ -216,9 +291,13 @@ def import_vmf_into_scene(context, vmf_path: str):
     scene = context.scene
     col = scene.collection
 
-    # Clear existing scene objects
+    # Clear existing scene objects & purge orphaned datablocks to keep RAM flat
     for obj in list(scene.objects):
         bpy.data.objects.remove(obj, do_unlink=True)
+    try:
+        bpy.data.orphans_purge(do_recursive=True)
+    except Exception:
+        pass
 
     # Store original VMF path & update Hammer++ window title
     scene.hammerpp.current_vmf_path = vmf_path
@@ -227,6 +306,14 @@ def import_vmf_into_scene(context, vmf_path: str):
         _state.update_hammerpp_window_title(scene)
     except Exception:
         pass
+
+    # Detect large map (>400 solids) -> enable spatial 2048x2048 GPU world chunking & per-entity brush merging!
+    total_solids = 0
+    for blk in doc.blocks:
+        if blk.name in ("world", "entity"):
+            total_solids += sum(1 for c in blk.children if c.name == "solid")
+    use_chunking = total_solids > 400
+    world_chunks = {}  # (cx, cy) -> list of BrushSolid
 
     # Populate world solids & displacements
     for blk in doc.blocks:
@@ -242,10 +329,8 @@ def import_vmf_into_scene(context, vmf_path: str):
                         any(sub.name == "dispinfo" for sub in sb.children)
                         for sb in side_blks
                     )
-                    bobj = _build_brush_object(solid, f"world_solid_{solid.id}", col)
                     if has_disp:
-                        # Hide underlying solid visually (Source renders only the displacement),
-                        # while keeping it in the scene for lossless VMF round-trip export!
+                        bobj = _build_brush_object(solid, f"world_solid_{solid.id}", col)
                         bobj.hide_viewport = True
                         bobj["source_has_disp"] = True
                         for idx, side_blk in enumerate(side_blks):
@@ -263,14 +348,29 @@ def import_vmf_into_scene(context, vmf_path: str):
                                             col,
                                             side_uv=s.uv,
                                         )
+                    elif use_chunking:
+                        # Group static world brushes into 2048x2048 spatial chunks for 60+ FPS on huge maps
+                        all_pts = [p for s in solid.sides for p in s.winding.pts]
+                        if all_pts:
+                            cx = int(sum(p.x for p in all_pts) / len(all_pts) // 2048)
+                            cy = int(sum(p.y for p in all_pts) / len(all_pts) // 2048)
+                        else:
+                            cx, cy = 0, 0
+                        world_chunks.setdefault((cx, cy), []).append(solid)
+                    else:
+                        _build_brush_object(solid, f"world_solid_{solid.id}", col)
         elif blk.name == "entity":
             solid_children = [c for c in blk.children if c.name == "solid"]
             if solid_children:
                 cls = blk.get_property("classname") or "func_detail"
                 ent_id = int(blk.get_property("id") or "0")
-                for sc_blk in solid_children:
-                    solid = sc.BrushSolid.from_vmf(sc_blk)
-                    _build_brush_object(solid, f"{cls}_{ent_id}_solid_{solid.id}", col, cls, ent_id)
+                if use_chunking and len(solid_children) > 1:
+                    sols = [sc.BrushSolid.from_vmf(sc_blk) for sc_blk in solid_children]
+                    _build_merged_brushes_object(sols, f"{cls}_{ent_id}", col, cls, ent_id)
+                else:
+                    for sc_blk in solid_children:
+                        solid = sc.BrushSolid.from_vmf(sc_blk)
+                        _build_brush_object(solid, f"{cls}_{ent_id}_solid_{solid.id}", col, cls, ent_id)
             else:
                 _create_point_entity_object(blk, col)
         elif blk.name == "visgroups":
@@ -314,6 +414,10 @@ def import_vmf_into_scene(context, vmf_path: str):
                                 r3d.view_location = cam_pos + fwd * 128.0
                 except Exception:
                     pass
+
+    # Emit spatial world chunks (if large map)
+    for (cx, cy), sols in world_chunks.items():
+        _build_merged_brushes_object(sols, f"world_chunk_{cx}_{cy}", col, "worldspawn", 0)
 
     try:
         from ..viewport import gpu_2d_renderer
@@ -379,7 +483,7 @@ def export_scene_to_vmf(context, vmf_path: str):
     world.add_property("id", "1")
     world.add_property("mapversion", "1")
     world.add_property("classname", "worldspawn")
-    world.add_property("skyname", "sky_day01_01")
+    world.add_property("skyname", st.skyname or "sky_day01_01")
 
     next_id = 2
     next_side_id = 1
@@ -387,11 +491,58 @@ def export_scene_to_vmf(context, vmf_path: str):
     brush_entities = {}
     brush_entity_children = {}
 
+    def _emit_solid_to_target(solid_obj, cls_name, ent_id_val):
+        nonlocal next_id
+        if cls_name == "worldspawn":
+            world_children.append(solid_obj.to_vmf())
+        else:
+            eid = int(ent_id_val)
+            if eid == 0:
+                eid = next_id
+                next_id += 1
+            if eid not in brush_entities:
+                eb = sc.VmfBlock()
+                eb.name = "entity"
+                eb.add_property("id", str(eid))
+                eb.add_property("classname", cls_name)
+                brush_entities[eid] = eb
+                brush_entity_children[eid] = []
+            brush_entity_children[eid].append(solid_obj.to_vmf())
+
     for obj in scene.objects:
         stype = obj.get("source_type", "")
         if stype == "brush":
             cls = obj.get("source_classname", "worldspawn")
             mat_world = obj.matrix_world
+            chunk_json = obj.get("source_chunk_solids_json", "")
+            if chunk_json:
+                try:
+                    for sol_entry in json.loads(chunk_json):
+                        solid = sc.BrushSolid()
+                        solid.id = int(sol_entry.get("id", next_id))
+                        next_id = max(next_id, solid.id + 1)
+                        sides_list = []
+                        for sm in sol_entry.get("sides", []):
+                            side = sc.BrushSide()
+                            side.id = next_side_id
+                            next_side_id += 1
+                            p_world = [mat_world @ Vector(p) for p in sm["pts"]]
+                            side.plane = sc.Plane.from_points(
+                                sc.Vec3(p_world[0].x, p_world[0].y, p_world[0].z),
+                                sc.Vec3(p_world[1].x, p_world[1].y, p_world[1].z),
+                                sc.Vec3(p_world[2].x, p_world[2].y, p_world[2].z),
+                            )
+                            side.material = sm.get("material", st.current_material)
+                            side.uv.align_to_world(side.plane.normal)
+                            side.uv.lightmap_scale = int(sm.get("lightmapscale", 16))
+                            side.uv.smoothing_groups = int(sm.get("smoothing_groups", 0))
+                            sides_list.append(side)
+                        solid.sides = sides_list
+                        if solid.is_valid_convex():
+                            _emit_solid_to_target(solid, cls, obj.get("source_entity_id", 0))
+                    continue
+                except Exception:
+                    pass
             sides_json = obj.get("source_sides_json", "")
             solid = None
             if sides_json:
