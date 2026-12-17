@@ -100,11 +100,21 @@ void test_vmf_round_trip_and_bsp_compile() {
   assert(dverts.size() == 25);
   assert(std::abs(dverts[12].z - 16.0) < 1e-4);  // center vertex elevated by 16 units
 
-  // Compile round-tripped VMF through native Linux vbsp -> vvis -> vrad
+  // Compile round-tripped VMF through native vbsp -> vvis -> vrad
   std::filesystem::path bin_dir(HAMMERPP_COMPILER_BIN_DIR);
-  std::string cmd_vbsp = "\"" + (bin_dir / "vbsp").string() + "\" \"" + rt_vmf.string() + "\"";
-  std::string cmd_vvis = "\"" + (bin_dir / "vvis").string() + "\" \"" + rt_vmf.string() + "\"";
-  std::string cmd_vrad = "\"" + (bin_dir / "vrad").string() + "\" \"" + rt_vmf.string() + "\"";
+  auto make_cmd = [&](const char *exe_name, const std::filesystem::path &arg_path) -> std::string {
+#ifdef _WIN32
+    auto exe = (bin_dir / (std::string(exe_name) + ".exe")).make_preferred().string();
+    auto arg = std::filesystem::path(arg_path).make_preferred().string();
+    // Windows cmd.exe /c strips outer quotes when both executable and arg are quoted
+    return "\"\"" + exe + "\" \"" + arg + "\"\"";
+#else
+    return "\"" + (bin_dir / exe_name).string() + "\" \"" + arg_path.string() + "\"";
+#endif
+  };
+  std::string cmd_vbsp = make_cmd("vbsp", rt_vmf);
+  std::string cmd_vvis = make_cmd("vvis", rt_vmf);
+  std::string cmd_vrad = make_cmd("vrad", rt_vmf);
   assert(std::system(cmd_vbsp.c_str()) == 0);
   assert(std::system(cmd_vvis.c_str()) == 0);
   assert(std::system(cmd_vrad.c_str()) == 0);
@@ -131,7 +141,7 @@ void test_vmf_round_trip_and_bsp_compile() {
   world_mut->children.pop_back();  // remove south wall
   std::filesystem::path leak_vmf = bin_dir / "leaked_test.vmf";
   assert(leaked_doc.save_file(leak_vmf.string(), &err));
-  std::string cmd_leak = "\"" + (bin_dir / "vbsp").string() + "\" \"" + leak_vmf.string() + "\"";
+  std::string cmd_leak = make_cmd("vbsp", leak_vmf);
   assert(std::system(cmd_leak.c_str()) == 0);
   std::filesystem::path leak_lin = leak_vmf;
   leak_lin.replace_extension(".lin");
