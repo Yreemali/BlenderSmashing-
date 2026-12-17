@@ -2,6 +2,8 @@
 
 Native Linux **Hammer++ / Source Engine Level Editor** built as a stripped-down custom fork of **Blender 4.5 LTS** (OpenGL 4.6 / EEVEE Next) + a clean-room C++20 Source Engine core (`source_core`).
 
+<img width="1907" height="1029" alt="image" src="https://github.com/user-attachments/assets/29ca90ee-c37b-4910-a2f8-0e824a19ae5f" />
+
 ## What's Inside This Fork
 - **`third_party/blender/`** — Stripped-down Blender 4.5 LTS fork (GPLv3+): `locale`, `tests`, `tools`, `doc`, `freestyle`, `audaspace`, `quadriflow`, `ceres`, `draco`, `gtest/gmock`, `colormanagement`, Windows/macOS release files, and unused `extern/`/`intern/` modules have been removed.
 - **`source_core/`** — 100% clean-room C++20 Source Engine core (`.vmf`, `.fgd`, `.vpk`, `.gma`, `.vmt`, `.vtf`, `.mdl`/`.vvd`/`.dx90.vtx`, `.pcf`, convex solid math, Valve 220 UV, Power 2/3/4 displacements, `Alt+P` checker, `.lin` pointfile, and native Linux `vbsp`/`vvis`/`vrad`).
