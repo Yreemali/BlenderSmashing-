@@ -59,6 +59,7 @@ jobs:
           $libDir = ("$PWD/third_party/blender/lib/windows_x64") -replace '\\', '/'
           $pyExe = (Get-ChildItem -Path "$PWD/third_party/blender/lib/windows_x64/python" -Recurse -Filter "python.exe" | Select-Object -First 1).FullName -replace '\\', '/'
           $zlibDir = "$libDir/zlib"
+          $zlibLib = (Get-ChildItem -Path "$PWD/third_party/blender/lib/windows_x64/zlib/lib" -Filter "*.lib" | Select-Object -First 1).FullName -replace '\\', '/'
           & "$pyExe" -m pip install --quiet pybind11
           $pybindDir = ((& "$pyExe" -c "import pybind11; print(pybind11.get_cmake_dir())").Trim()) -replace '\\', '/'
           cmake -S source_core -B build/source_core `
@@ -66,7 +67,8 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release `
             -DPython_EXECUTABLE="$pyExe" `
             -Dpybind11_DIR="$pybindDir" `
-            -DZLIB_ROOT="$zlibDir"
+            -DZLIB_INCLUDE_DIR="$zlibDir/include" `
+            -DZLIB_LIBRARY="$zlibLib"
           ninja -C build/source_core
           ./build/source_core/source_core_tests.exe
 
