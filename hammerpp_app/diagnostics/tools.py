@@ -110,13 +110,14 @@ class HAMMERPP_OT_run_map(bpy.types.Operator):
         if not os.path.exists(vmf_path):
             vmf_bridge.export_scene_to_vmf(context, vmf_path)
 
+        exe_ext = ".exe" if os.name == "nt" else ""
         steps = []
         if self.run_vbsp:
-            steps.append(("vbsp", [os.path.join(_COMPILER_DIR, "vbsp"), vmf_path]))
+            steps.append(("vbsp", [os.path.join(_COMPILER_DIR, f"vbsp{exe_ext}"), vmf_path]))
         if self.run_vvis:
-            steps.append(("vvis", [os.path.join(_COMPILER_DIR, "vvis"), vmf_path]))
+            steps.append(("vvis", [os.path.join(_COMPILER_DIR, f"vvis{exe_ext}"), vmf_path]))
         if self.run_vrad:
-            steps.append(("vrad", [os.path.join(_COMPILER_DIR, "vrad"), vmf_path]))
+            steps.append(("vrad", [os.path.join(_COMPILER_DIR, f"vrad{exe_ext}"), vmf_path]))
 
         if bpy.app.background:
             logs = []

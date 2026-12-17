@@ -21,7 +21,12 @@ add_library(source_core STATIC
   src/bsp.cpp
 )
 target_include_directories(source_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_compile_options(source_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
+if(MSVC)
+  target_compile_options(source_core PRIVATE /W3 /permissive-)
+  target_compile_definitions(source_core PUBLIC NOMINMAX _CRT_SECURE_NO_WARNINGS)
+else()
+  target_compile_options(source_core PRIVATE -Wall -Wextra -Wno-unused-parameter)
+endif()
 target_link_libraries(source_core PUBLIC ZLIB::ZLIB)
 
 # Native Linux Source Engine map compilers

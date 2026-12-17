@@ -61,15 +61,26 @@ def _get_asset_manager():
         return _ASSET_MGR
     mgr = sc.AssetManager()
     home = os.path.expanduser("~")
-    steam_roots = [
-        os.path.join(home, ".local/share/Steam/steamapps/common"),
-        os.path.join(home, ".steam/steam/steamapps/common"),
-    ]
-    # Auto-discover additional Steam library folders from libraryfolders.vdf (portable across any Linux setup)
-    for vdf_path in (
-        os.path.join(home, ".local/share/Steam/steamapps/libraryfolders.vdf"),
-        os.path.join(home, ".steam/steam/steamapps/libraryfolders.vdf"),
-    ):
+    if os.name == "nt":
+        steam_roots = [
+            r"C:\Program Files (x86)\Steam\steamapps\common",
+            r"C:\Program Files\Steam\steamapps\common",
+        ]
+        vdf_candidates = (
+            r"C:\Program Files (x86)\Steam\steamapps\libraryfolders.vdf",
+            r"C:\Program Files\Steam\steamapps\libraryfolders.vdf",
+        )
+    else:
+        steam_roots = [
+            os.path.join(home, ".local/share/Steam/steamapps/common"),
+            os.path.join(home, ".steam/steam/steamapps/common"),
+        ]
+        vdf_candidates = (
+            os.path.join(home, ".local/share/Steam/steamapps/libraryfolders.vdf"),
+            os.path.join(home, ".steam/steam/steamapps/libraryfolders.vdf"),
+        )
+    # Auto-discover additional Steam library folders from libraryfolders.vdf (Linux & Windows)
+    for vdf_path in vdf_candidates:
         if os.path.isfile(vdf_path):
             try:
                 with open(vdf_path, "r", encoding="utf-8", errors="ignore") as f:
