@@ -1,0 +1,14 @@
+# Build outputs & local caches
+build/
+__pycache__/
+*.py[cod]
+*.so
+*.a
+*.o
+*.bsp
+*.lin
+*.prt
+*.crash.txt
+.cache/
+.vscode/
+.idea/

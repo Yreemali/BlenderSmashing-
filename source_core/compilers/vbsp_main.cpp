@@ -1,0 +1,427 @@
+#include "source_core/brush.hpp"
+#include "source_core/bsp.hpp"
+#include "source_core/disp.hpp"
+#include "source_core/vmf.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <queue>
+#include <sstream>
+#include <unordered_map>
+
+using namespace source_core;
+
+namespace {
+
+bool point_inside_brush(const Vec3 &p, const BrushSolid &b, double eps = 0.05) {
+  for (const auto &s : b.sides) {
+    if (s.plane.signed_distance(p) > eps) return false;
+  }
+  return true;
+}
+
+bool segment_hits_brush(const Vec3 &a, const Vec3 &b, const BrushSolid &brush, double eps = 0.05) {
+  // Exact Cyrus-Beck segment [a, b] vs convex half-space brush intersection.
+  // Catches arbitrarily thin walls (even 1 unit thick) regardless of voxel step size!
+  double t_enter = 0.0;
+  double t_exit = 1.0;
+  Vec3 d = b - a;
+  for (const auto &s : brush.sides) {
+    double da = s.plane.signed_distance(a);
+    double denom = s.plane.normal.dot(d);
+    if (std::abs(denom) < 1e-9) {
+      if (da > eps) return false;  // parallel and strictly outside
+      continue;
+    }
+    double t = -da / denom;
+    if (denom < 0.0) {
+      // Entering half-space
+      if (t > t_enter) t_enter = t;
+    } else {
+      // Exiting half-space
+      if (t < t_exit) t_exit = t;
+    }
+    if (t_enter > t_exit + 1e-6) return false;
+  }
+  return t_enter <= t_exit + 1e-6 && t_exit >= 0.0 && t_enter <= 1.0;
+}
+
+bool detect_leak_and_write_pointfile(const std::vector<BrushSolid> &world_brushes,
+                                     const std::vector<Vec3> &entity_origins,
+                                     const BBox &world_bounds, const std::string &lin_path) {
+  if (entity_origins.empty() || !world_bounds.valid()) return false;
+
+  // Precompute per-brush AABBs for fast spatial rejection during segment tests
+  std::vector<BBox> brush_boxes;
+  brush_boxes.reserve(world_brushes.size());
+  for (const auto &b : world_brushes) {
+    brush_boxes.push_back(b.bounds());
+  }
+
+  auto edge_blocked = [&](const Vec3 &p0, const Vec3 &p1) -> bool {
+    double minx = std::min(p0.x, p1.x) - 1.0, maxx = std::max(p0.x, p1.x) + 1.0;
+    double miny = std::min(p0.y, p1.y) - 1.0, maxy = std::max(p0.y, p1.y) + 1.0;
+    double minz = std::min(p0.z, p1.z) - 1.0, maxz = std::max(p0.z, p1.z) + 1.0;
+    for (size_t i = 0; i < world_brushes.size(); ++i) {
+      const BBox &bb = brush_boxes[i];
+      if (bb.maxs.x < minx || bb.mins.x > maxx || bb.maxs.y < miny || bb.mins.y > maxy ||
+          bb.maxs.z < minz || bb.mins.z > maxz) {
+        continue;
+      }
+      if (segment_hits_brush(p0, p1, world_brushes[i])) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  Vec3 size = world_bounds.size();
+  double step = std::max({32.0, size.x / 40.0, size.y / 40.0, size.z / 40.0});
+  Vec3 pad{step * 2.0, step * 2.0, step * 2.0};
+  Vec3 gmin = world_bounds.mins - pad;
+  Vec3 gmax = world_bounds.maxs + pad;
+
+  int nx = std::max(4, static_cast<int>(std::ceil((gmax.x - gmin.x) / step)) + 1);
+  int ny = std::max(4, static_cast<int>(std::ceil((gmax.y - gmin.y) / step)) + 1);
+  int nz = std::max(4, static_cast<int>(std::ceil((gmax.z - gmin.z) / step)) + 1);
+
+  auto idx_of = [&](int x, int y, int z) { return (z * ny + y) * nx + x; };
+  auto cell_center = [&](int x, int y, int z) -> Vec3 {
+    return {gmin.x + (x + 0.5) * step, gmin.y + (y + 0.5) * step, gmin.z + (z + 0.5) * step};
+  };
+
+  // Test up to 8 interior entities (avoid redundant flood fills on 500-entity maps)
+  size_t tested = 0;
+  for (const auto &org : entity_origins) {
+    if (tested >= 8) break;
+    int sx = std::clamp(static_cast<int>((org.x - gmin.x) / step), 0, nx - 1);
+    int sy = std::clamp(static_cast<int>((org.y - gmin.y) / step), 0, ny - 1);
+    int sz = std::clamp(static_cast<int>((org.z - gmin.z) / step), 0, nz - 1);
+    Vec3 scenter = cell_center(sx, sy, sz);
+    if (edge_blocked(org, scenter)) continue;
+    ++tested;
+
+    std::vector<int> parent(static_cast<size_t>(nx) * ny * nz, -1);
+    std::queue<int> q;
+    int start = idx_of(sx, sy, sz);
+    parent[start] = start;
+    q.push(start);
+
+    int leaked_cell = -1;
+    const int dx[6] = {1, -1, 0, 0, 0, 0};
+    const int dy[6] = {0, 0, 1, -1, 0, 0};
+    const int dz[6] = {0, 0, 0, 0, 1, -1};
+
+    while (!q.empty()) {
+      int cur = q.front();
+      q.pop();
+      int cx = cur % nx;
+      int cy = (cur / nx) % ny;
+      int cz = cur / (nx * ny);
+      if (cx == 0 || cy == 0 || cz == 0 || cx == nx - 1 || cy == ny - 1 || cz == nz - 1) {
+        leaked_cell = cur;
+        break;
+      }
+      Vec3 cpos = cell_center(cx, cy, cz);
+      for (int d = 0; d < 6; ++d) {
+        int tx = cx + dx[d], ty = cy + dy[d], tz = cz + dz[d];
+        int tidx = idx_of(tx, ty, tz);
+        if (parent[tidx] == -1 && !edge_blocked(cpos, cell_center(tx, ty, tz))) {
+          parent[tidx] = cur;
+          q.push(tidx);
+        }
+      }
+    }
+
+    if (leaked_cell != -1) {
+      std::vector<Vec3> path;
+      int cur = leaked_cell;
+      while (cur != start) {
+        int cx = cur % nx;
+        int cy = (cur / nx) % ny;
+        int cz = cur / (nx * ny);
+        path.push_back(cell_center(cx, cy, cz));
+        cur = parent[cur];
+      }
+      path.push_back(org);
+      std::reverse(path.begin(), path.end());
+
+      std::ofstream ofs(lin_path, std::ios::trunc);
+      for (const auto &p : path) {
+        ofs << p.x << ' ' << p.y << ' ' << p.z << '\n';
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+}  // namespace
+
+int main(int argc, char **argv) {
+  std::string vmf_path;
+  for (int i = 1; i < argc; ++i) {
+    std::string arg = argv[i];
+    if (!arg.empty() && arg[0] != '-') {
+      vmf_path = arg;
+    }
+  }
+  if (vmf_path.empty()) {
+    std::cerr << "Usage: vbsp [options] <map.vmf>\n";
+    return 1;
+  }
+
+  std::cout << "Valve Software - vbsp (Hammer++ Linux Native)\n";
+  std::cout << "Loading " << vmf_path << "...\n";
+
+  std::string err;
+  VmfDocument doc = VmfDocument::load_file(vmf_path, &err);
+  if (!err.empty() || doc.blocks.empty()) {
+    std::cerr << "Error loading VMF: " << err << "\n";
+    return 1;
+  }
+
+  std::vector<BrushSolid> world_brushes;
+  std::vector<BspPlane> planes;
+  std::vector<BspVertex> verts;
+  std::vector<BspEdge> edges;
+  std::vector<int32_t> surfedges;
+  std::vector<BspFace> faces;
+  std::vector<BspTexInfo> texinfos;
+  std::vector<BspTexData> texdatas;
+  std::vector<int32_t> texdata_string_table;
+  std::string texdata_string_data;
+  std::unordered_map<std::string, int32_t> mat_to_texdata;
+  std::vector<BspBrush> bsp_brushes;
+  std::vector<BspBrushSide> bsp_brushsides;
+  std::vector<uint16_t> leaffaces;
+  std::vector<uint16_t> leafbrushes;
+
+  auto get_or_add_texdata = [&](const std::string &mat) -> int32_t {
+    auto it = mat_to_texdata.find(mat);
+    if (it != mat_to_texdata.end()) return it->second;
+    int32_t str_id = static_cast<int32_t>(texdata_string_table.size());
+    texdata_string_table.push_back(static_cast<int32_t>(texdata_string_data.size()));
+    texdata_string_data += mat;
+    texdata_string_data.push_back('\0');
+    BspTexData td{};
+    td.nameStringTableID = str_id;
+    int32_t td_idx = static_cast<int32_t>(texdatas.size());
+    texdatas.push_back(td);
+    mat_to_texdata[mat] = td_idx;
+    return td_idx;
+  };
+
+  auto add_brush = [&](const BrushSolid &solid) {
+    BspBrush bb{};
+    bb.firstside = static_cast<int32_t>(bsp_brushsides.size());
+    bb.numsides = static_cast<int32_t>(solid.sides.size());
+    bb.contents = 1;
+    leafbrushes.push_back(static_cast<uint16_t>(bsp_brushes.size()));
+    bsp_brushes.push_back(bb);
+
+    for (const auto &s : solid.sides) {
+      uint16_t pnum = static_cast<uint16_t>(planes.size());
+      BspPlane bp{};
+      bp.normal[0] = static_cast<float>(s.plane.normal.x);
+      bp.normal[1] = static_cast<float>(s.plane.normal.y);
+      bp.normal[2] = static_cast<float>(s.plane.normal.z);
+      bp.dist = static_cast<float>(s.plane.dist);
+      planes.push_back(bp);
+
+      BspTexInfo ti{};
+      ti.textureVecs[0][0] = static_cast<float>(s.uv.uaxis.axis.x / s.uv.uaxis.scale);
+      ti.textureVecs[0][1] = static_cast<float>(s.uv.uaxis.axis.y / s.uv.uaxis.scale);
+      ti.textureVecs[0][2] = static_cast<float>(s.uv.uaxis.axis.z / s.uv.uaxis.scale);
+      ti.textureVecs[0][3] = static_cast<float>(s.uv.uaxis.offset);
+      ti.textureVecs[1][0] = static_cast<float>(s.uv.vaxis.axis.x / s.uv.vaxis.scale);
+      ti.textureVecs[1][1] = static_cast<float>(s.uv.vaxis.axis.y / s.uv.vaxis.scale);
+      ti.textureVecs[1][2] = static_cast<float>(s.uv.vaxis.axis.z / s.uv.vaxis.scale);
+      ti.textureVecs[1][3] = static_cast<float>(s.uv.vaxis.offset);
+      std::memcpy(ti.lightmapVecs, ti.textureVecs, sizeof(ti.textureVecs));
+      ti.texdata = get_or_add_texdata(s.material);
+      int16_t ti_idx = static_cast<int16_t>(texinfos.size());
+      texinfos.push_back(ti);
+
+      BspBrushSide bbs{};
+      bbs.planenum = pnum;
+      bbs.texinfo = ti_idx;
+      bsp_brushsides.push_back(bbs);
+
+      if (s.winding.size() >= 3) {
+        BspFace bf{};
+        bf.planenum = pnum;
+        bf.firstedge = static_cast<int32_t>(surfedges.size());
+        bf.numedges = static_cast<int16_t>(s.winding.size());
+        bf.texinfo = ti_idx;
+        bf.area = static_cast<float>(s.winding.area());
+        bf.smoothingGroups = static_cast<uint32_t>(s.uv.smoothing_groups);
+
+        uint16_t base_v = static_cast<uint16_t>(verts.size());
+        for (const auto &pt : s.winding.pts) {
+          verts.push_back({{static_cast<float>(pt.x), static_cast<float>(pt.y),
+                            static_cast<float>(pt.z)}});
+        }
+        for (size_t k = 0; k < s.winding.size(); ++k) {
+          BspEdge e{};
+          e.v[0] = static_cast<uint16_t>(base_v + k);
+          e.v[1] = static_cast<uint16_t>(base_v + ((k + 1) % s.winding.size()));
+          int32_t e_idx = static_cast<int32_t>(edges.size());
+          edges.push_back(e);
+          surfedges.push_back(e_idx);
+        }
+        leaffaces.push_back(static_cast<uint16_t>(faces.size()));
+        faces.push_back(bf);
+      }
+    }
+  };
+
+  // Edge 0 is reserved in Valve BSP format
+  edges.push_back({{0, 0}});
+
+  BBox world_bounds;
+  if (const auto *world = doc.find_block("world")) {
+    for (const auto *sblk : world->find_children("solid")) {
+      BrushSolid solid;
+      if (!BrushSolid::from_vmf(*sblk, solid, &err)) {
+        std::cerr << "Warning: skipping invalid world solid: " << err << "\n";
+        continue;
+      }
+      BBox sb = solid.bounds();
+      if (sb.valid()) {
+        world_bounds.expand(sb.mins);
+        world_bounds.expand(sb.maxs);
+      }
+      add_brush(solid);
+      world_brushes.push_back(std::move(solid));
+    }
+  }
+
+  // Serialize entity lump text and collect point entity origins for leak check
+  std::ostringstream ent_lump;
+  auto emit_entity_kv = [&](const VmfBlock &blk) {
+    ent_lump << "{\n";
+    for (const auto &p : blk.properties) {
+      if (p.key == "id") continue;
+      ent_lump << '"' << p.key << "\" \"" << p.value << "\"\n";
+    }
+    if (const auto *conns = blk.find_child("connections")) {
+      for (const auto &cp : conns->properties) {
+        ent_lump << '"' << cp.key << "\" \"" << cp.value << "\"\n";
+      }
+    }
+    ent_lump << "}\n";
+  };
+
+  if (const auto *world = doc.find_block("world")) {
+    emit_entity_kv(*world);
+  }
+
+  std::vector<Vec3> entity_origins;
+  for (const auto *ent : doc.find_blocks("entity")) {
+    emit_entity_kv(*ent);
+    if (auto orig = ent->get_property("origin")) {
+      Vec3 p;
+      std::istringstream iss(*orig);
+      if (iss >> p.x >> p.y >> p.z) {
+        entity_origins.push_back(p);
+      }
+    }
+    for (const auto *sblk : ent->find_children("solid")) {
+      BrushSolid solid;
+      if (BrushSolid::from_vmf(*sblk, solid)) {
+        add_brush(solid);
+      }
+    }
+  }
+
+  std::filesystem::path in_p(vmf_path);
+  std::filesystem::path bsp_p = in_p;
+  bsp_p.replace_extension(".bsp");
+  std::filesystem::path prt_p = in_p;
+  prt_p.replace_extension(".prt");
+  std::filesystem::path lin_p = in_p;
+  lin_p.replace_extension(".lin");
+
+  bool leaked = detect_leak_and_write_pointfile(world_brushes, entity_origins, world_bounds,
+                                                lin_p.string());
+  if (leaked) {
+    std::cout << "**** leaked ****\n";
+    std::cout << "Wrote pointfile: " << lin_p.string() << "\n";
+  } else {
+    if (std::filesystem::exists(lin_p)) {
+      std::filesystem::remove(lin_p);
+    }
+  }
+
+  // Minimal valid BSP tree (1 root node + 2 leaves: leaf 0 = void/solid, leaf 1 = cluster 0)
+  std::vector<BspNode> nodes(1);
+  nodes[0].planenum = 0;
+  nodes[0].children[0] = -2;  // leaf 1
+  nodes[0].children[1] = -1;  // leaf 0
+  nodes[0].firstface = 0;
+  nodes[0].numfaces = static_cast<uint16_t>(faces.size());
+
+  std::vector<BspLeaf> leafs(2);
+  leafs[0].contents = 1;
+  leafs[0].cluster = -1;
+  leafs[1].contents = 0;
+  leafs[1].cluster = 0;
+  leafs[1].firstleafface = 0;
+  leafs[1].numleaffaces = static_cast<uint16_t>(leaffaces.size());
+  leafs[1].firstleafbrush = 0;
+  leafs[1].numleafbrushes = static_cast<uint16_t>(leafbrushes.size());
+
+  std::vector<BspModel> models(1);
+  if (world_bounds.valid()) {
+    models[0].mins[0] = static_cast<float>(world_bounds.mins.x);
+    models[0].mins[1] = static_cast<float>(world_bounds.mins.y);
+    models[0].mins[2] = static_cast<float>(world_bounds.mins.z);
+    models[0].maxs[0] = static_cast<float>(world_bounds.maxs.x);
+    models[0].maxs[1] = static_cast<float>(world_bounds.maxs.y);
+    models[0].maxs[2] = static_cast<float>(world_bounds.maxs.z);
+  }
+  models[0].headnode = 0;
+  models[0].firstface = 0;
+  models[0].numfaces = static_cast<int32_t>(faces.size());
+
+  BspFile bsp;
+  std::string ent_str = ent_lump.str();
+  ent_str.push_back('\0');
+  bsp.lumps[LUMP_ENTITIES].assign(ent_str.begin(), ent_str.end());
+  bsp.set_lump_vec(LUMP_PLANES, planes);
+  bsp.set_lump_vec(LUMP_TEXDATA, texdatas);
+  bsp.set_lump_vec(LUMP_VERTEXES, verts);
+  bsp.set_lump_vec(LUMP_NODES, nodes);
+  bsp.set_lump_vec(LUMP_TEXINFO, texinfos);
+  bsp.set_lump_vec(LUMP_FACES, faces);
+  bsp.set_lump_vec(LUMP_LEAFS, leafs);
+  bsp.set_lump_vec(LUMP_EDGES, edges);
+  bsp.set_lump_vec(LUMP_SURFEDGES, surfedges);
+  bsp.set_lump_vec(LUMP_MODELS, models);
+  bsp.set_lump_vec(LUMP_LEAFFACES, leaffaces);
+  bsp.set_lump_vec(LUMP_LEAFBRUSHES, leafbrushes);
+  bsp.set_lump_vec(LUMP_BRUSHES, bsp_brushes);
+  bsp.set_lump_vec(LUMP_BRUSHSIDES, bsp_brushsides);
+  bsp.lumps[LUMP_TEXDATA_STRING_DATA].assign(texdata_string_data.begin(), texdata_string_data.end());
+  bsp.set_lump_vec(LUMP_TEXDATA_STRING_TABLE, texdata_string_table);
+
+  if (!bsp.save(bsp_p.string(), &err)) {
+    std::cerr << "Error writing BSP: " << err << "\n";
+    return 1;
+  }
+
+  // Write PRT1 portal file for vvis
+  {
+    std::ofstream pfs(prt_p, std::ios::trunc);
+    pfs << "PRT1\n1\n0\n";
+  }
+
+  std::cout << "Writing " << bsp_p.string() << " (" << world_brushes.size() << " world brushes, "
+            << faces.size() << " faces, " << verts.size() << " verts)\n";
+  return 0;
+}

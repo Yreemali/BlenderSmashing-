@@ -1,0 +1,698 @@
+import bpy
+
+
+# ==================== TOP MENUS (File, Edit, Map, View, Tools, Instancing, Lighting, Window, Help) ====================
+
+class HAMMERPP_MT_file(bpy.types.Menu):
+    bl_label = "File"
+    bl_idname = "HAMMERPP_MT_file"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator("hammerpp.new_map", text="New")
+        layout.operator("hammerpp.open_vmf", text="Open... (.vmf)")
+        layout.operator("hammerpp.save_vmf", text="Save")
+        layout.operator("hammerpp.save_vmf_as", text="Save As...")
+        layout.separator()
+        layout.operator("hammerpp.run_map", text="Run Map... (F9)")
+        layout.separator()
+        layout.operator("wm.quit_blender", text="Exit")
+
+
+class HAMMERPP_MT_edit(bpy.types.Menu):
+    bl_label = "Edit"
+    bl_idname = "HAMMERPP_MT_edit"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator("ed.undo", text="Undo (Ctrl+Z)")
+        layout.operator("ed.redo", text="Redo (Ctrl+Y)")
+        layout.separator()
+        layout.operator("view3d.copybuffer", text="Copy (Ctrl+C)")
+        layout.operator("view3d.pastebuffer", text="Paste (Ctrl+V)")
+        layout.operator("hammerpp.paste_special", text="Paste Special... (Ctrl+Shift+V)")
+        layout.operator("hammerpp.search_replace", text="Find & Replace... (Ctrl+Shift+F)")
+        layout.separator()
+        layout.operator("object.delete", text="Delete")
+        layout.operator("hammerpp.object_properties", text="Properties (Alt+Enter)")
+
+
+class HAMMERPP_MT_map(bpy.types.Menu):
+    bl_label = "Map"
+    bl_idname = "HAMMERPP_MT_map"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator("hammerpp.grid_smaller", text="Smaller Grid ([)")
+        layout.operator("hammerpp.grid_larger", text="Larger Grid (])")
+        layout.separator()
+        layout.operator("hammerpp.entity_report", text="Entity Report...")
+        layout.operator("hammerpp.check_problems", text="Check for Problems (Alt+P)")
+        layout.operator("hammerpp.map_info", text="Show Information...")
+        layout.separator()
+        layout.operator("hammerpp.goto_brush_id", text="Go to Brush Number... (Ctrl+Shift+G)")
+        layout.operator("hammerpp.goto_coordinates", text="Go to Coordinates...")
+        layout.separator()
+        layout.operator("hammerpp.load_pointfile", text="Load Pointfile (.lin)")
+        layout.operator("hammerpp.unload_pointfile", text="Unload Pointfile")
+        layout.separator()
+        layout.operator("hammerpp.map_properties", text="Map Properties (worldspawn)")
+
+
+class HAMMERPP_MT_view(bpy.types.Menu):
+    bl_label = "View"
+    bl_idname = "HAMMERPP_MT_view"
+
+    def draw(self, context):
+        layout = self.layout
+        st = context.scene.hammerpp
+        layout.prop(st, "show_grid", text="Show 2D Grid")
+        layout.prop(st, "show_3d_grid", text="Show 3D Grid")
+        layout.prop(st, "snap_to_grid", text="Snap to Grid")
+        layout.prop(st, "gpu_2d_batched", text="GPU-Batched 2D Viewports (Fast)")
+        layout.separator()
+        layout.operator("hammerpp.quickhide_selected", text="QuickHide Selected (H)")
+        layout.operator("hammerpp.quickhide_unselected", text="QuickHide Unselected (Shift+H)")
+        layout.operator("hammerpp.quickhide_unhide_all", text="Unhide All QuickHidden (U)")
+        layout.separator()
+        layout.operator("hammerpp.center_on_map", text="Center Viewports on Map (Home)")
+        layout.operator("hammerpp.reset_quad_view", text="Reset 4-Viewport Layout")
+
+
+class HAMMERPP_MT_tools(bpy.types.Menu):
+    bl_label = "Tools"
+    bl_idname = "HAMMERPP_MT_tools"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator("hammerpp.group_selection", text="Group (Ctrl+G)")
+        layout.operator("hammerpp.ungroup_selection", text="Ungroup (Ctrl+U)")
+        layout.separator()
+        layout.operator("hammerpp.tie_to_entity", text="Tie to Entity (Ctrl+T)")
+        layout.operator("hammerpp.move_to_world", text="Move to World (Ctrl+Shift+W)")
+        layout.separator()
+        layout.operator("hammerpp.transform_dialog", text="Transform... (Ctrl+M)")
+        layout.operator("hammerpp.make_hollow", text="Make Hollow...")
+        op_fx = layout.operator("hammerpp.flip_objects", text="Flip Horizontal (Ctrl+L)")
+        op_fx.axis = "X"
+        op_fy = layout.operator("hammerpp.flip_objects", text="Flip Vertical (Ctrl+I)")
+        op_fy.axis = "Y"
+        layout.separator()
+        layout.operator("hammerpp.disp_create", text="Create Displacement...")
+        layout.operator("hammerpp.disp_noise", text="Displacement Noise...")
+        layout.separator()
+        layout.operator("hammerpp.create_box_brush", text="Create Block Brush")
+        layout.operator("hammerpp.model_browser", text="Model Browser...")
+        layout.operator("hammerpp.options_dialog", text="Options...")
+
+
+class HAMMERPP_MT_instancing(bpy.types.Menu):
+    bl_label = "Instancing"
+    bl_idname = "HAMMERPP_MT_instancing"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator("hammerpp.collapse_instances", text="Collapse Selection")
+
+
+class HAMMERPP_MT_lighting(bpy.types.Menu):
+    bl_label = "Lighting"
+    bl_idname = "HAMMERPP_MT_lighting"
+
+    def draw(self, context):
+        layout = self.layout
+        st = context.scene.hammerpp
+        layout.operator("hammerpp.toggle_lighting_preview", text="Toggle 3D Lighting Preview (F5)", icon="SHADING_RENDERED")
+        layout.operator("hammerpp.open_ingame_preview_window", text="Open In-Game Preview Window (F6)", icon="WINDOW")
+        layout.operator("hammerpp.rebuild_lighting_preview", text="Rebuild Lighting Preview", icon="FILE_REFRESH")
+        layout.separator()
+        layout.prop(st, "show_2d_skybox", text="2D Skybox Preview")
+        layout.prop(st, "show_fog", text="Fog Preview (env_fog_controller)")
+        layout.prop(st, "preview_shadows", text="Realtime Shadows")
+        layout.prop(st, "preview_hide_toolbrushes", text="Hide Toolbrushes / Skybox Brushes")
+
+
+class HAMMERPP_MT_window(bpy.types.Menu):
+    bl_label = "Window"
+    bl_idname = "HAMMERPP_MT_window"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator("hammerpp.reset_quad_view", text="Tile 4 Viewports")
+
+
+class HAMMERPP_MT_context_menu(bpy.types.Menu):
+    """Authentic SDK 2013 / Hammer++ Right-Click Context Menu (IDR_POPUPS)."""
+    bl_label = "BlenderSmashing++ Object"
+    bl_idname = "HAMMERPP_MT_context_menu"
+
+    def draw(self, context):
+        layout = self.layout
+        sel = [o for o in context.view_layer.objects if o.select_get()]
+        if sel:
+            layout.operator("hammerpp.delete_selected", text="Delete   (Del)", icon="TRASH")
+            layout.operator("hammerpp.paste_special", text="Paste Special...   (Ctrl+Shift+V)", icon="PASTEDOWN")
+            layout.separator()
+            layout.operator("ed.undo", text="Undo   (Ctrl+Z)", icon="LOOP_BACK")
+            layout.operator("ed.redo", text="Redo   (Ctrl+Y)", icon="LOOP_FORWARDS")
+            layout.separator()
+            layout.operator("hammerpp.make_hollow", text="Make Hollow...", icon="MOD_SOLIDIFY")
+            layout.separator()
+            layout.operator("hammerpp.group_selection", text="Group   (Ctrl+G)", icon="GROUP")
+            layout.operator("hammerpp.ungroup_selection", text="Ungroup   (Ctrl+U)", icon="OUTLINER_OB_GROUP_INSTANCE")
+            layout.separator()
+            layout.operator("hammerpp.tie_to_entity", text="Tie to Entity   (Ctrl+T)", icon="LINKED")
+            layout.operator("hammerpp.move_to_world", text="Move to World   (Ctrl+Shift+W)", icon="UNLINKED")
+            layout.separator()
+            layout.operator("hammerpp.snap_vertices_to_grid", text="Snap to Grid", icon="SNAP_GRID")
+            layout.operator("hammerpp.transform_dialog", text="Transform...   (Ctrl+M)", icon="ORIENTATION_GIMBAL")
+            op_ce = layout.operator("hammerpp.center_views_on_selection", text="Center Views on Selection   (Ctrl+E)", icon="PIVOT_CURSOR")
+            op_ce.mode_3d = False
+            op_fx = layout.operator("hammerpp.flip_objects", text="Flip Horizontally   (Ctrl+L)", icon="MOD_MIRROR")
+            op_fx.axis = "X"
+            op_fy = layout.operator("hammerpp.flip_objects", text="Flip Vertically   (Ctrl+I)", icon="MOD_MIRROR")
+            op_fy.axis = "Y"
+            layout.separator()
+            layout.operator("hammerpp.apply_current_texture", text="Apply Current Texture", icon="BRUSH_DATA")
+            layout.operator("hammerpp.face_edit_sheet", text="Face Edit Sheet...   (Shift+A)", icon="UV")
+            layout.separator()
+            layout.operator("hammerpp.quickhide_selected", text="QuickHide Selected   (H)", icon="HIDE_ON")
+            layout.operator("hammerpp.object_properties", text="Properties   (Alt+Enter)", icon="PROPERTIES")
+        else:
+            layout.operator("ed.undo", text="Undo   (Ctrl+Z)", icon="LOOP_BACK")
+            layout.operator("ed.redo", text="Redo   (Ctrl+Y)", icon="LOOP_FORWARDS")
+            layout.separator()
+            layout.operator("hammerpp.create_box_brush", text="Create Block Brush", icon="MESH_CUBE")
+            layout.operator("hammerpp.model_browser", text="Insert Model...", icon="OUTLINER_OB_MESH")
+            layout.separator()
+            layout.operator("hammerpp.center_on_map", text="Center Viewports on Map   (Home)", icon="VIEW_CAMERA")
+            layout.operator("hammerpp.quickhide_unhide_all", text="Unhide All QuickHidden   (U)", icon="HIDE_OFF")
+            layout.separator()
+            layout.operator("hammerpp.map_properties", text="Map Properties...", icon="WORLD")
+            layout.operator("hammerpp.check_problems", text="Check for Problems...   (Alt+P)", icon="CHECKMARK")
+
+
+class HAMMERPP_OT_open_context_menu(bpy.types.Operator):
+    """Open Hammer++ Right-Click Context Menu in 2D/3D viewports."""
+    bl_idname = "hammerpp.open_context_menu"
+    bl_label = "BlenderSmashing++ Context Menu"
+    bl_description = "Open the BlenderSmashing++ right-click context menu"
+
+    def invoke(self, context, event):
+        st = context.scene.hammerpp
+        if st.active_tool == "MAGNIFY":
+            return {"PASS_THROUGH"}
+        bpy.ops.wm.call_menu(name="HAMMERPP_MT_context_menu")
+        return {"FINISHED"}
+
+
+class HAMMERPP_MT_help(bpy.types.Menu):
+    bl_label = "Help"
+    bl_idname = "HAMMERPP_MT_help"
+
+    def draw(self, context):
+        layout = self.layout
+        layout.operator("hammerpp.about", text="About BlenderSmashing++")
+
+
+# ==================== TOPBAR (Menu Bar + Hammer++ Top Toolbar) ====================
+
+def draw_hammerpp_topbar(self, context):
+    layout = self.layout
+    st = context.scene.hammerpp
+    region = context.region
+
+    if region is not None and region.alignment == "RIGHT":
+        # Right half of Menu Bar: 3D Mode + Quick Diagnostics
+        tb = layout.row(align=True)
+        tb.operator_context = "INVOKE_DEFAULT"
+        tb.prop(st, "viewport_3d_mode", text="")
+        tb.operator("hammerpp.open_ingame_preview_window", text="Preview (F6)", icon="WINDOW")
+        tb.separator()
+        tb.operator("hammerpp.check_problems", text="Alt+P", icon="CHECKMARK")
+        tb.operator("hammerpp.run_map", text="Run Map (F9)", icon="PLAY")
+        tb.operator("hammerpp.show_compile_log", text="", icon="CONSOLE")
+    else:
+        # Left half of Menu Bar: Classic Hammer++ menus
+        row = layout.row(align=True)
+        row.menu("HAMMERPP_MT_file", text="File")
+        row.menu("HAMMERPP_MT_edit", text="Edit")
+        row.menu("HAMMERPP_MT_map", text="Map")
+        row.menu("HAMMERPP_MT_view", text="View")
+        row.menu("HAMMERPP_MT_tools", text="Tools")
+        row.menu("HAMMERPP_MT_instancing", text="Instancing")
+        row.menu("HAMMERPP_MT_lighting", text="Lighting")
+        row.menu("HAMMERPP_MT_window", text="Window")
+        row.menu("HAMMERPP_MT_help", text="Help")
+        row.separator(factor=2.0)
+        import os as _os
+        vmf_name = _os.path.basename(st.current_vmf_path) if st.current_vmf_path else "Unsaved.vmf"
+        status_tag = "Saved" if st.current_vmf_path else "Unsaved"
+        row.label(text=f"BlenderSmashing++  —  [{vmf_name}  ({status_tag})]", icon="FILE_3D")
+
+
+# ==================== ROW 2 FULL-WIDTH HAMMER++ ICON TOOLBAR (Native INFO_HT_header, All 10 Groups) ====================
+
+def draw_hammerpp_row2_toolbar(self, context):
+    layout = self.layout
+    st = context.scene.hammerpp
+    row = layout.row(align=True)
+
+    # 1. Grid & Window State (IDR_MAPDOC_VALVE)
+    g1 = row.row(align=True)
+    g1.prop(st, "show_grid", text="", icon="GRID", toggle=True)
+    g1.prop(st, "show_3d_grid", text="3D", toggle=True)
+    g1.operator("hammerpp.grid_smaller", text="", icon="REMOVE")
+    g1.operator("hammerpp.grid_larger", text="", icon="ADD")
+    g1.operator("hammerpp.load_window_state", text="L", icon="WINDOW")
+    g1.operator("hammerpp.save_window_state", text="S", icon="FILE_TICK")
+
+    row.separator(factor=0.6)
+
+    # 2. Undo / Redo (IDR_UNDOREDO)
+    g2 = row.row(align=True)
+    g2.operator("ed.undo", text="", icon="LOOP_BACK")
+    g2.operator("ed.redo", text="", icon="LOOP_FORWARDS")
+
+    row.separator(factor=0.6)
+
+    # 3. Group / Ungroup / Ignore Groups
+    g3 = row.row(align=True)
+    g3.operator("hammerpp.group_selection", text="", icon="LINKED")
+    g3.operator("hammerpp.ungroup_selection", text="", icon="UNLINKED")
+    g3.prop(st, "ignore_groups", text="ig", toggle=True)
+
+    row.separator(factor=0.6)
+
+    # 4. Hide / QuickHide
+    g4 = row.row(align=True)
+    g4.operator("hammerpp.quickhide_selected", text="", icon="HIDE_ON")
+    g4.operator("hammerpp.quickhide_unselected", text="", icon="RESTRICT_VIEW_OFF")
+    g4.operator("hammerpp.quickhide_unhide_all", text="", icon="HIDE_OFF")
+
+    row.separator(factor=0.6)
+
+    # 5. Clipboard (Copy / Paste)
+    g5 = row.row(align=True)
+    g5.operator("view3d.copybuffer", text="", icon="COPYDOWN")
+    g5.operator("view3d.pastebuffer", text="", icon="PASTEDOWN")
+
+    row.separator(factor=0.6)
+
+    # 6. Cordon & Radius Culling
+    g6 = row.row(align=True)
+    g6.prop(st, "cordon_enabled", text="", icon="MOD_WIREFRAME", toggle=True)
+    g6.operator("hammerpp.edit_cordon", text="", icon="MOD_BUILD")
+    g6.prop(st, "radius_culling", text="", icon="PROP_CON", toggle=True)
+
+    row.separator(factor=0.6)
+
+    # 7. Selection & Texture Locks
+    g7 = row.row(align=True)
+    g7.prop(st, "select_by_handles", text="", icon="PIVOT_BOUNDBOX", toggle=True)
+    g7.prop(st, "infinite_select", text="", icon="SELECT_SET", toggle=True)
+    g7.prop(st, "texture_lock", text="tl", toggle=True)
+    g7.prop(st, "texture_scale_lock", text="<tl>", toggle=True)
+    g7.prop(st, "align_world_face", text="")
+
+    row.separator(factor=0.6)
+
+    # 8. Displacement Draw Toggles
+    g8 = row.row(align=True)
+    g8.prop(st, "disp_solid_draw", text="DS", toggle=True)
+    g8.prop(st, "disp_draw_3d", text="3D", toggle=True)
+    g8.prop(st, "disp_walkable", text="W", toggle=True)
+
+    row.separator(factor=0.6)
+
+    # 9. Run Map & SDK 2013 Display Filters
+    g9 = row.row(align=True)
+    g9.operator_context = "INVOKE_DEFAULT"
+    g9.operator("hammerpp.run_map", text="", icon="PLAY")
+    g9.prop(st, "show_helpers", text="", icon="OUTLINER_OB_EMPTY", toggle=True)
+    g9.prop(st, "show_models_2d", text="2M", toggle=True)
+    g9.prop(st, "collision_wireframe", text="CM", toggle=True)
+    g9.prop(st, "show_detail_props", text="", icon="OUTLINER_OB_CURVES", toggle=True)
+    g9.prop(st, "show_nodraw_brushes", text="ND", toggle=True)
+
+    row.separator(factor=0.6)
+
+    # 10. Hammer++ Exclusive Toggles (Particles, Sprites, Skybox, Fog, Lighting, Gizmo, Tools, I/O, Pointfile)
+    g10 = row.row(align=True)
+    g10.prop(st, "show_particles", text="", icon="PARTICLES", toggle=True)
+    g10.prop(st, "show_sprites", text="FX", toggle=True)
+    g10.prop(st, "show_2d_skybox", text="2S", toggle=True)
+    g10.prop(st, "show_3d_skybox", text="3S", toggle=True)
+    g10.prop(st, "show_fog", text="Fog", toggle=True)
+    g10.operator("hammerpp.toggle_lighting_preview", text="", icon="SHADING_RENDERED")
+    g10.prop(st, "show_3d_gizmo", text="", icon="GIZMO", toggle=True)
+    g10.prop(st, "show_toolbrushes", text="TB", toggle=True)
+    g10.prop(st, "show_io_lines", text="IO", toggle=True)
+    g10.prop(st, "show_pointfile", text="", icon="CURVE_PATH", toggle=True)
+
+
+# ==================== VIEW3D HEADER (Minimal Hammer++ Viewport Bar) ====================
+
+def draw_hammerpp_view3d_header(self, context):
+    layout = self.layout
+    st = context.scene.hammerpp
+    r3d = context.region_data
+    if r3d and r3d.view_perspective == "PERSP":
+        layout.label(text="camera", icon="CAMERA_DATA")
+        layout.prop(st, "viewport_3d_mode", text="")
+    else:
+        layout.label(text=f"2D Ortho  |  Grid: {st.grid_size}")
+
+
+# ==================== LEFT FULL-HEIGHT DOCK (MapTools) ====================
+
+class HAMMERPP_PT_maptools(bpy.types.Panel):
+    bl_label = "MapTools"
+    bl_idname = "HAMMERPP_PT_maptools"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_options = {"HIDE_HEADER"}
+
+    @classmethod
+    def poll(cls, context):
+        return context.area is not None and context.area.height > 80 and context.area.width < 140
+
+    def draw(self, context):
+        layout = self.layout
+        st = context.scene.hammerpp
+        col = layout.column(align=True)
+        col.scale_y = 1.45
+        tools = [
+            ("SELECT", "", "RESTRICT_SELECT_OFF"),
+            ("MAGNIFY", "", "VIEWZOOM"),
+            ("CAMERA", "", "CAMERA_DATA"),
+            ("ENTITY", "", "LIGHT_POINT"),
+            ("BLOCK", "", "MESH_CUBE"),
+            ("FACE_EDIT", "", "UV"),
+            ("APPLY_TEXTURE", "", "BRUSH_DATA"),
+            ("DECAL", "", "TEXTURE"),
+            ("OVERLAY", "", "IMAGE_DATA"),
+            ("CLIP", "", "MOD_BOOLEAN"),
+            ("VERTEX", "", "VERTEXSEL"),
+            ("PHYSICS", "", "PHYSICS"),
+        ]
+        for ident, label, icon in tools:
+            op = col.operator(
+                "hammerpp.set_tool",
+                text=label,
+                icon=icon,
+                depress=(st.active_tool == ident),
+            )
+            op.tool = ident
+
+
+# ==================== RIGHT FULL-HEIGHT DOCK (Exact Hammer++ Order) ====================
+
+class HAMMERPP_PT_select_group(bpy.types.Panel):
+    bl_label = "Select:"
+    bl_idname = "HAMMERPP_PT_select_group"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_order = 0
+
+    @classmethod
+    def poll(cls, context):
+        return context.area is not None and context.area.height > 80 and context.area.width >= 140
+
+    def draw(self, context):
+        layout = self.layout
+        st = context.scene.hammerpp
+        col = layout.column(align=True)
+        col.prop(st, "select_mode", expand=True)
+
+
+class HAMMERPP_PT_texture_group(bpy.types.Panel):
+    bl_label = "Current Texture:"
+    bl_idname = "HAMMERPP_PT_texture_group"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_order = 1
+
+    @classmethod
+    def poll(cls, context):
+        return context.area is not None and context.area.height > 80 and context.area.width >= 140
+
+    def draw(self, context):
+        layout = self.layout
+        st = context.scene.hammerpp
+        layout.prop(st, "current_material", text="")
+        row = layout.row(align=False)
+        mat = bpy.data.materials.get(st.current_material.upper())
+        left = row.column()
+        box = left.box()
+        if mat is not None:
+            box.prop(mat, "diffuse_color", text="")
+        else:
+            box.label(text="[Tex]")
+        right = row.column(align=True)
+        right.label(text="512x512")
+        right.operator("hammerpp.texture_browse", text="Browse...")
+        right.operator("hammerpp.texture_replace", text="Replace...")
+
+
+class HAMMERPP_PT_filter_control(bpy.types.Panel):
+    bl_label = "VisGroups:"
+    bl_idname = "HAMMERPP_PT_filter_control"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_order = 2
+
+    @classmethod
+    def poll(cls, context):
+        return context.area is not None and context.area.height > 80 and context.area.width >= 140
+
+    def draw(self, context):
+        layout = self.layout
+        st = context.scene.hammerpp
+        row = layout.row(align=True)
+        row.prop(st, "visgroup_tab", expand=True)
+
+        box = layout.box()
+        col = box.column(align=True)
+        want_auto = (st.visgroup_tab == "AUTO")
+        count = 0
+        for vg in st.visgroups:
+            if vg.is_auto == want_auto:
+                col.prop(vg, "visible", text=vg.name)
+                count += 1
+        if count == 0:
+            col.label(text="(No User VisGroups)")
+
+        row = layout.row(align=True)
+        row.operator("hammerpp.visgroup_mark", text="Mark")
+        row.operator("hammerpp.visgroup_purge", text="Purge")
+
+
+class HAMMERPP_PT_new_objects(bpy.types.Panel):
+    bl_label = "New Objects:"
+    bl_idname = "HAMMERPP_PT_new_objects"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_order = 3
+
+    @classmethod
+    def poll(cls, context):
+        return context.area is not None and context.area.height > 80 and context.area.width >= 140
+
+    def draw(self, context):
+        layout = self.layout
+        st = context.scene.hammerpp
+        layout.prop(st, "new_object_category", text="Categories")
+        if st.active_tool == "ENTITY":
+            layout.prop(st, "current_entity_class", text="Objects")
+        else:
+            layout.prop(st, "new_object_type", text="Objects")
+            layout.prop(st, "new_object_faces", text="Faces")
+        layout.operator("hammerpp.create_primitive", text="Create Object")
+        if st.active_tool == "FACE_EDIT":
+            layout.operator("hammerpp.face_edit_sheet", text="Face Edit Sheet (Shift+A)")
+        elif st.active_tool == "APPLY_TEXTURE":
+            layout.operator("hammerpp.apply_current_texture", text="Apply to Selection")
+        elif st.active_tool == "CLIP":
+            layout.operator("hammerpp.clip_brush", text="Clip Selection (Shift+X)")
+        elif st.active_tool == "VERTEX":
+            layout.operator("hammerpp.snap_vertices_to_grid", text="Snap to Grid")
+        elif st.active_tool == "PHYSICS":
+            layout.operator("hammerpp.simulate_physics", text="Run Physics Simulation")
+
+
+# ==================== BOTTOM STATUS BAR ====================
+
+def draw_hammerpp_statusbar(self, context):
+    layout = self.layout
+    st = context.scene.hammerpp
+    sel = context.selected_objects
+    if not sel:
+        sel_text = "No selection."
+    elif len(sel) == 1:
+        obj = sel[0]
+        d = obj.dimensions
+        sel_text = f"{obj.name}  ({int(round(d.x))}w x {int(round(d.y))}l x {int(round(d.z))}h)"
+    else:
+        sel_text = f"{len(sel)} objects selected"
+
+    layout.label(text=sel_text)
+    if st.compile_status:
+        layout.separator()
+        layout.operator("hammerpp.show_compile_log", text=st.compile_status, icon="CONSOLE")
+    layout.separator_spacer()
+    layout.label(text=f"@{int(st.cursor_2d_x)}, {int(st.cursor_2d_y)}, {int(st.cursor_2d_z)}")
+    layout.separator()
+    snap_str = "On" if st.snap_to_grid else "Off"
+    layout.label(text=f"Snap: {snap_str}  Grid: {st.grid_size}")
+    layout.separator()
+    layout.label(text=f"FPS: {int(st.fps_display)}")
+
+
+# ==================== BASIC OPERATORS (Extended in Stage 4) ====================
+
+class HAMMERPP_OT_grid_smaller(bpy.types.Operator):
+    bl_idname = "hammerpp.grid_smaller"
+    bl_label = "Smaller Grid"
+
+    def execute(self, context):
+        st = context.scene.hammerpp
+        st.grid_size = max(1, st.grid_size // 2)
+        for area in context.screen.areas:
+            area.tag_redraw()
+        return {"FINISHED"}
+
+
+class HAMMERPP_OT_grid_larger(bpy.types.Operator):
+    bl_idname = "hammerpp.grid_larger"
+    bl_label = "Larger Grid"
+
+    def execute(self, context):
+        st = context.scene.hammerpp
+        st.grid_size = min(512, st.grid_size * 2)
+        for area in context.screen.areas:
+            area.tag_redraw()
+        return {"FINISHED"}
+
+
+class HAMMERPP_OT_set_tool(bpy.types.Operator):
+    bl_idname = "hammerpp.set_tool"
+    bl_label = "Set MapTool"
+    tool: bpy.props.StringProperty(default="SELECT")
+
+    def execute(self, context):
+        context.scene.hammerpp.active_tool = self.tool
+        if self.tool == "APPLY_TEXTURE" and context.selected_objects:
+            bpy.ops.hammerpp.apply_current_texture()
+        return {"FINISHED"}
+
+
+class HAMMERPP_OT_reset_quad_view(bpy.types.Operator):
+    bl_idname = "hammerpp.reset_quad_view"
+    bl_label = "Reset 4-Viewport Layout"
+
+    def execute(self, context):
+        from .layout import setup_hammerpp_quad_layout
+        setup_hammerpp_quad_layout()
+        return {"FINISHED"}
+
+
+class HAMMERPP_OT_new_map(bpy.types.Operator):
+    bl_idname = "hammerpp.new_map"
+    bl_label = "New Map"
+
+    def execute(self, context):
+        for obj in list(context.scene.objects):
+            bpy.data.objects.remove(obj, do_unlink=True)
+        context.scene.hammerpp.current_vmf_path = ""
+        return {"FINISHED"}
+
+
+class HAMMERPP_OT_placeholder(bpy.types.Operator):
+    bl_idname = "hammerpp.about"
+    bl_label = "About BlenderSmashing++"
+
+    def execute(self, context):
+        self.report({"INFO"}, "BlenderSmashing++ Native Linux (Blender 4.5 LTS Fork + libsource_core)")
+        return {"FINISHED"}
+
+
+def _make_stub_op(idname, label):
+    def execute(self, context):
+        self.report({"INFO"}, f"{label} triggered")
+        return {"FINISHED"}
+
+    return type(
+        f"HAMMERPP_OT_{idname.split('.')[1]}",
+        (bpy.types.Operator,),
+        {"bl_idname": idname, "bl_label": label, "execute": execute},
+    )
+
+
+STUB_OPS = []
+
+
+CLASSES = (
+    HAMMERPP_MT_file,
+    HAMMERPP_MT_edit,
+    HAMMERPP_MT_map,
+    HAMMERPP_MT_view,
+    HAMMERPP_MT_tools,
+    HAMMERPP_MT_instancing,
+    HAMMERPP_MT_lighting,
+    HAMMERPP_MT_window,
+    HAMMERPP_MT_help,
+    HAMMERPP_MT_context_menu,
+    HAMMERPP_OT_open_context_menu,
+    HAMMERPP_PT_maptools,
+    HAMMERPP_PT_select_group,
+    HAMMERPP_PT_texture_group,
+    HAMMERPP_PT_filter_control,
+    HAMMERPP_PT_new_objects,
+    HAMMERPP_OT_grid_smaller,
+    HAMMERPP_OT_grid_larger,
+    HAMMERPP_OT_set_tool,
+    HAMMERPP_OT_reset_quad_view,
+    HAMMERPP_OT_new_map,
+    HAMMERPP_OT_placeholder,
+    *STUB_OPS,
+)
+
+
+def _strip_default_blender_ui():
+    """Remove standard Blender UI headers/panels so ONLY Hammer++ UI is visible."""
+    if hasattr(bpy.types, "TOPBAR_HT_upper_bar"):
+        bpy.types.TOPBAR_HT_upper_bar.draw = draw_hammerpp_topbar
+    if hasattr(bpy.types, "INFO_HT_header"):
+        bpy.types.INFO_HT_header.draw = draw_hammerpp_row2_toolbar
+    if hasattr(bpy.types, "STATUSBAR_HT_header"):
+        bpy.types.STATUSBAR_HT_header.draw = draw_hammerpp_statusbar
+    if hasattr(bpy.types, "VIEW3D_HT_header"):
+        bpy.types.VIEW3D_HT_header.draw = draw_hammerpp_view3d_header
+    if hasattr(bpy.types, "VIEW3D_HT_tool_header"):
+        bpy.types.VIEW3D_HT_tool_header.draw = lambda self, context: None
+
+    # Unregister ALL default Blender VIEW_3D and PROPERTIES panels so docks show ONLY Hammer++
+    for cls_name in list(dir(bpy.types)):
+        if cls_name.startswith("HAMMERPP_") or cls_name == "PROPERTIES_PT_options":
+            continue
+        cls = getattr(bpy.types, cls_name, None)
+        if cls is None or not isinstance(cls, type) or not issubclass(cls, bpy.types.Panel):
+            continue
+        space = getattr(cls, "bl_space_type", "")
+        if space in ("VIEW_3D", "PROPERTIES"):
+            try:
+                bpy.utils.unregister_class(cls)
+            except Exception:
+                pass
+
+
+def register():
+    for cls in CLASSES:
+        bpy.utils.register_class(cls)
+    _strip_default_blender_ui()
+
+
+def unregister():
+    for cls in reversed(CLASSES):
+        bpy.utils.unregister_class(cls)

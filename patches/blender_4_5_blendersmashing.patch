@@ -1,0 +1,96 @@
+diff --git a/intern/ghost/intern/GHOST_WindowX11.cc b/intern/ghost/intern/GHOST_WindowX11.cc
+index f6abc61d..2a0b8c61 100644
+--- a/intern/ghost/intern/GHOST_WindowX11.cc
++++ b/intern/ghost/intern/GHOST_WindowX11.cc
+@@ -487,6 +487,12 @@ void GHOST_WindowX11::setTitle(const char *title)
+    * and getTitle would need matching change */
+   XStoreName(m_display, m_window, title);
+ 
++  /* Request dark OS window titlebar matching Hammer++ Dark Mode */
++  Atom theme_var = XInternAtom(m_display, "_GTK_THEME_VARIANT", 0);
++  const char *dark_str = "dark";
++  XChangeProperty(
++      m_display, m_window, theme_var, utf8str, 8, PropModeReplace, (const uchar *)dark_str, 4);
++
+   XFlush(m_display);
+ }
+ 
+diff --git a/source/blender/editors/space_buttons/space_buttons.cc b/source/blender/editors/space_buttons/space_buttons.cc
+index 70135bad..ad7c4e16 100644
+--- a/source/blender/editors/space_buttons/space_buttons.cc
++++ b/source/blender/editors/space_buttons/space_buttons.cc
+@@ -71,12 +71,13 @@ static SpaceLink *buttons_create(const ScrArea * /*area*/, const Scene * /*scene
+   region->regiontype = RGN_TYPE_HEADER;
+   region->alignment = (U.uiflag & USER_HEADER_BOTTOM) ? RGN_ALIGN_BOTTOM : RGN_ALIGN_TOP;
+ 
+-  /* navigation bar */
++  /* navigation bar (hidden in Hammer++ so Left MapTools and Right Dock are pure edge-to-edge) */
+   region = BKE_area_region_new();
+ 
+   BLI_addtail(&sbuts->regionbase, region);
+   region->regiontype = RGN_TYPE_NAV_BAR;
+   region->alignment = RGN_ALIGN_LEFT;
++  region->flag |= RGN_FLAG_HIDDEN;
+ 
+ #if 0
+   /* context region */
+@@ -1096,7 +1097,8 @@ void ED_spacetype_buttons()
+   art->listener = buttons_main_region_listener;
+   art->keymapflag = ED_KEYMAP_UI | ED_KEYMAP_FRAMES;
+   art->lock = REGION_DRAW_LOCK_ALL;
+-  buttons_context_register(art);
++  /* Hammer++: omit Blender's Scene/ViewLayer/Pin breadcrumb header */
++  /* buttons_context_register(art); */
+   BLI_addhead(&st->regiontypes, art);
+ 
+   /* Register the panel types from modifiers. The actual panels are built per modifier rather
+diff --git a/source/blender/python/intern/bpy_driver.cc b/source/blender/python/intern/bpy_driver.cc
+index 23d47043..d296e195 100644
+--- a/source/blender/python/intern/bpy_driver.cc
++++ b/source/blender/python/intern/bpy_driver.cc
+@@ -379,7 +379,9 @@ static bool is_opcode_secure(const int opcode)
+ #  endif
+ 
+ #  if PY_VERSION_HEX >= 0x030c0000
++#    ifdef RETURN_CONST
+     OK_OP(RETURN_CONST)
++#    endif
+     OK_OP(POP_JUMP_IF_FALSE)
+     OK_OP(CALL_INTRINSIC_1)
+ #  endif
+diff --git a/source/blender/windowmanager/intern/wm_window.cc b/source/blender/windowmanager/intern/wm_window.cc
+index 03269684..f0289c06 100644
+--- a/source/blender/windowmanager/intern/wm_window.cc
++++ b/source/blender/windowmanager/intern/wm_window.cc
+@@ -566,9 +566,14 @@ void WM_window_title(wmWindowManager *wm, wmWindow *win, const char *title)
+     win_title.append(fmt::format(" [{}]", filepath));
+   }
+ 
+-  win_title.append(fmt::format(" - Blender {}", BKE_blender_version_string()));
+-
+-  GHOST_SetTitle(handle, win_title.c_str());
++  /* Hammer++: prefer live VMF document title & viewport mode over Blender .blend filepath */
++  const char *hpp_title = std::getenv("HAMMERPP_WINDOW_TITLE");
++  if (hpp_title != nullptr && hpp_title[0] != '\0') {
++    GHOST_SetTitle(handle, hpp_title);
++  }
++  else {
++    GHOST_SetTitle(handle, "BlenderSmashing++ - 64 Bit - [Unsaved - 3D Shaded Textured Polygons]");
++  }
+ 
+   /* Informs GHOST of unsaved changes to set the window modified visual indicator (macOS)
+    * and to give a hint of unsaved changes for a user warning mechanism in case of OS application
+diff --git a/source/creator/CMakeLists.txt b/source/creator/CMakeLists.txt
+index 81daefab..f603088b 100644
+--- a/source/creator/CMakeLists.txt
++++ b/source/creator/CMakeLists.txt
+@@ -332,6 +332,9 @@ if(WITH_PYTHON_MODULE)
+ 
+ else()
+   add_executable(blender ${EXETYPE} ${SRC})
++  if(UNIX AND NOT APPLE AND NOT WITH_PYTHON_MODULE)
++    set_target_properties(blender PROPERTIES OUTPUT_NAME hammerpp)
++  endif()
+   if(WITH_CPU_CHECK)
+     # blender_cpu_check *NEEDS* to be linked first, there can be no exceptions
+     # to this, this is to ensure this will be the first code to run once the
