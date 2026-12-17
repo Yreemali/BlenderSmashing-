@@ -91,8 +91,12 @@ jobs:
           set ROOT=%~dp0
           set PYTHONPATH=%ROOT%;%ROOT%build\source_core;%PYTHONPATH%
           set PATH=%ROOT%build\source_core;%PATH%
-          "%ROOT%bin\hammerpp.exe" --factory-startup %*
+          "%ROOT%bin\blender.exe" --factory-startup %*
+          if errorlevel 1 pause
           '@ | Out-File -Encoding ASCII "$stage/blendersmashing++.bat"
+
+          # Smoke-test the packaged Windows bundle right on windows-latest!
+          & "$stage/blendersmashing++.bat" --background --python-expr "import bpy, _source_core as sc; assert hasattr(bpy.context.scene, 'hammerpp'); print('WINDOWS PORTABLE BUNDLE VERIFIED OK!')"
 
           Compress-Archive -Path "$stage" -DestinationPath "dist/BlenderSmashing++-windows-x64.zip" -Force
           Get-Item "dist/BlenderSmashing++-windows-x64.zip"
