@@ -15,8 +15,12 @@ jobs:
     timeout-minutes: 90
 
     steps:
-      - name: Checkout BlenderSmashing++
-        uses: actions/checkout@v4
+      - name: Checkout BlenderSmashing++ (SHA-256 compatible)
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          git clone --depth 1 --branch "$env:GITHUB_REF_NAME" "https://x-access-token:${env:GH_TOKEN}@github.com/${env:GITHUB_REPOSITORY}.git" .
 
       - name: Setup MSVC Developer Environment
         uses: ilammy/msvc-dev-cmd@v1
