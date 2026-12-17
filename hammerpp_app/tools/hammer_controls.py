@@ -773,8 +773,132 @@ class HAMMERPP_OT_toggle_hammer_option(bpy.types.Operator):
         return {"FINISHED"}
 
 
+_HAMMER_CLIPBOARD_NAMES = []
+
+
+class HAMMERPP_OT_toggle_maximize_viewport(bpy.types.Operator):
+    """Hammer / Hammer++ Shift+Z: maximize or restore the currently hovered 2D/3D viewport."""
+    bl_idname = "hammerpp.toggle_maximize_viewport"
+    bl_label = "Maximize / Restore Viewport (Shift+Z)"
+    bl_description = "Maximize the active 2D or 3D viewport to fill the editor, or restore 4-viewport quad layout (Shift+Z)"
+
+    def execute(self, context):
+        try:
+            bpy.ops.screen.screen_full_area()
+        except Exception:
+            pass
+        return {"FINISHED"}
+
+
+class HAMMERPP_OT_copy_selected(bpy.types.Operator):
+    """Hammer Ctrl+C: copy selected brushes and entities to the Hammer++ clipboard."""
+    bl_idname = "hammerpp.copy_selected"
+    bl_label = "Copy (Ctrl+C)"
+    bl_description = "Copy selected brushes and entities to the Hammer++ clipboard"
+
+    def execute(self, context):
+        global _HAMMER_CLIPBOARD_NAMES
+        sel = [o for o in context.view_layer.objects if o.select_get()]
+        _HAMMER_CLIPBOARD_NAMES = [o.name for o in sel]
+        self.report({"INFO"}, f"Copied {len(_HAMMER_CLIPBOARD_NAMES)} object(s)")
+        return {"FINISHED"}
+
+
+class HAMMERPP_OT_cut_selected(bpy.types.Operator):
+    """Hammer Ctrl+X: cut selected brushes and entities."""
+    bl_idname = "hammerpp.cut_selected"
+    bl_label = "Cut (Ctrl+X)"
+    bl_description = "Cut selected brushes and entities"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        bpy.ops.hammerpp.copy_selected()
+        return bpy.ops.hammerpp.delete_selected()
+
+
+class HAMMERPP_OT_paste_selected(bpy.types.Operator):
+    """Hammer Ctrl+V: paste copied brushes/entities offset by 1 grid step."""
+    bl_idname = "hammerpp.paste_selected"
+    bl_label = "Paste (Ctrl+V)"
+    bl_description = "Paste copied brushes and entities offset by 1 grid unit"
+    bl_options = {"REGISTER", "UNDO"}
+
+    def execute(self, context):
+        if not _HAMMER_CLIPBOARD_NAMES:
+            return {"CANCELLED"}
+        g = float(context.scene.hammerpp.grid_size)
+        for o in context.view_layer.objects:
+            if o.select_get():
+                o.select_set(False)
+        created = []
+        for name in _HAMMER_CLIPBOARD_NAMES:
+            src = bpy.data.objects.get(name)
+            if src is None:
+                continue
+            dup = src.copy()
+            if src.data is not None:
+                dup.data = src.data.copy()
+            dup.location = src.location + Vector((g, g, 0.0))
+            context.scene.collection.objects.link(dup)
+            dup.select_set(True)
+            created.append(dup)
+        if created:
+            context.view_layer.objects.active = created[-1]
+            from ..viewport import gpu_2d_renderer
+            gpu_2d_renderer.invalidate_2d_wire_cache()
+            for a in context.screen.areas:
+                if a.type == "VIEW_3D":
+                    a.tag_redraw()
+        return {"FINISHED"}
+
+
+class HAMMERPP_OT_select_all(bpy.types.Operator):
+    """Hammer Ctrl+A: select all visible brushes and entities."""
+    bl_idname = "hammerpp.select_all"
+    bl_label = "Select All (Ctrl+A)"
+    bl_description = "Select all visible objects in the map"
+
+    def execute(self, context):
+        last = None
+        for o in context.view_layer.objects:
+            if not o.hide_viewport:
+                o.select_set(True)
+                last = o
+        if last is not None:
+            context.view_layer.objects.active = last
+        from ..viewport import gpu_2d_renderer
+        gpu_2d_renderer.invalidate_selection_cache()
+        for a in context.screen.areas:
+            if a.type == "VIEW_3D":
+                a.tag_redraw()
+        return {"FINISHED"}
+
+
+class HAMMERPP_OT_zoom_2d(bpy.types.Operator):
+    """Classic Hammer 2D Viewport Zoom (1..9 presets or +/- steps)."""
+    bl_idname = "hammerpp.zoom_2d"
+    bl_label = "2D Viewport Zoom"
+    bl_description = "Zoom 2D orthographic viewport in/out (+ / -) or jump to Hammer zoom preset (1..9)"
+
+    factor: bpy.props.FloatProperty(default=1.0)
+    preset_level: bpy.props.IntProperty(default=0)
+
+    def invoke(self, context, event):
+        r3d = context.region_data
+        if r3d is None or r3d.view_perspective == "PERSP":
+            return {"PASS_THROUGH"}
+        if self.preset_level > 0:
+            # Hammer 1 (widest) .. 9 (closest)
+            r3d.view_distance = max(64.0, 16384.0 / (2.0 ** (self.preset_level - 1)))
+        else:
+            r3d.view_distance = max(32.0, min(32768.0, r3d.view_distance * self.factor))
+        if context.area:
+            context.area.tag_redraw()
+        return {"FINISHED"}
+
+
 class HAMMERPP_OT_noop(bpy.types.Operator):
-    """Absorb Blender-only shortcuts (Tab, G, R, X) so they never leak into Hammer++."""
+    """Absorb Blender-only shortcuts (Tab, G, R, N, T) so they never leak into Hammer++."""
     bl_idname = "hammerpp.noop"
     bl_label = "Hammer++ Key Guard"
     bl_description = "Prevents accidental Blender Edit Mode / Grab / Rotate shortcuts"
@@ -796,6 +920,12 @@ CLASSES = (
     HAMMERPP_OT_deselect_all,
     HAMMERPP_OT_delete_selected,
     HAMMERPP_OT_toggle_hammer_option,
+    HAMMERPP_OT_toggle_maximize_viewport,
+    HAMMERPP_OT_copy_selected,
+    HAMMERPP_OT_cut_selected,
+    HAMMERPP_OT_paste_selected,
+    HAMMERPP_OT_select_all,
+    HAMMERPP_OT_zoom_2d,
     HAMMERPP_OT_noop,
 )
 

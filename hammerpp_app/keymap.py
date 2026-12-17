@@ -179,7 +179,7 @@ def _bind_hammerpp_viewport_keys(km):
     kmi_clone.properties.clone = True
     _ADDON_KEYMAPS.append((km, kmi_clone))
 
-    # 8. Arrow-key 1-grid nudge, Esc deselect, Delete immediate
+    # 8. Arrow-key 1-grid nudge, Esc/Shift+Q deselect, Delete immediate, Shift+Z Maximize Viewport
     for key, direction in (
         ("LEFT_ARROW", "LEFT"),
         ("RIGHT_ARROW", "RIGHT"),
@@ -191,10 +191,30 @@ def _bind_hammerpp_viewport_keys(km):
         _ADDON_KEYMAPS.append((km, kmi_n))
 
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.deselect_all", "ESC", "PRESS")))
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.deselect_all", "Q", "PRESS", shift=True)))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.delete_selected", "DEL", "PRESS")))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.delete_selected", "BACK_SPACE", "PRESS")))
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.toggle_maximize_viewport", "Z", "PRESS", shift=True)))
 
-    # 9. Hammer++ Command Shortcuts (exact Hammer layout)
+    # 8b. Classic Hammer 2D Zoom Keys (1..9 presets & +/-)
+    for idx, num_key in enumerate(("ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE"), start=1):
+        kmi_z = km.keymap_items.new("hammerpp.zoom_2d", num_key, "PRESS")
+        kmi_z.properties.preset_level = idx
+        _ADDON_KEYMAPS.append((km, kmi_z))
+    for k_in in ("EQUAL", "NUMPAD_PLUS"):
+        kmi_zi = km.keymap_items.new("hammerpp.zoom_2d", k_in, "PRESS")
+        kmi_zi.properties.factor = 0.72
+        _ADDON_KEYMAPS.append((km, kmi_zi))
+    for k_out in ("MINUS", "NUMPAD_MINUS"):
+        kmi_zo = km.keymap_items.new("hammerpp.zoom_2d", k_out, "PRESS")
+        kmi_zo.properties.factor = 1.38
+        _ADDON_KEYMAPS.append((km, kmi_zo))
+
+    # 9. Hammer & Hammer++ Complete Command Shortcuts (from Valve Wiki & Hammer++ docs)
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.copy_selected", "C", "PRESS", ctrl=True)))
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.cut_selected", "X", "PRESS", ctrl=True)))
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.paste_selected", "V", "PRESS", ctrl=True)))
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.select_all", "A", "PRESS", ctrl=True)))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.object_properties", "RET", "PRESS", alt=True)))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.tie_to_entity", "T", "PRESS", ctrl=True)))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.move_to_world", "W", "PRESS", ctrl=True, shift=True)))
@@ -203,9 +223,22 @@ def _bind_hammerpp_viewport_keys(km):
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.transform_dialog", "M", "PRESS", ctrl=True)))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.make_hollow", "H", "PRESS", ctrl=True)))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.snap_vertices_to_grid", "B", "PRESS", ctrl=True)))
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.snap_vertices_to_grid", "B", "PRESS", ctrl=True, shift=True)))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.paste_special", "V", "PRESS", ctrl=True, shift=True)))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.goto_brush_id", "G", "PRESS", ctrl=True, shift=True)))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.search_replace", "F", "PRESS", ctrl=True, shift=True)))
+    # Hammer++ exclusive toggles: X / Ctrl+J (3D Gizmo), Alt+O (Helpers), Ctrl+Shift+F2 (Toolbrushes), Alt+C (Cordon), C (Radius Culling)
+    for k_t, kw_t, prop_t in (
+        ("X", {}, "show_3d_gizmo"),
+        ("J", {"ctrl": True}, "show_3d_gizmo"),
+        ("O", {"alt": True}, "show_helpers"),
+        ("F2", {"ctrl": True, "shift": True}, "show_toolbrushes"),
+        ("C", {"alt": True}, "cordon_enabled"),
+        ("C", {}, "radius_culling"),
+    ):
+        kmi_ht = km.keymap_items.new("hammerpp.toggle_hammer_option", k_t, "PRESS", **kw_t)
+        kmi_ht.properties.prop_name = prop_t
+        _ADDON_KEYMAPS.append((km, kmi_ht))
     kmi_ce2 = km.keymap_items.new("hammerpp.center_views_on_selection", "E", "PRESS", ctrl=True)
     kmi_ce2.properties.mode_3d = False
     _ADDON_KEYMAPS.append((km, kmi_ce2))
@@ -227,8 +260,8 @@ def _bind_hammerpp_viewport_keys(km):
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.center_on_map", "HOME", "PRESS")))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.run_map", "F9", "PRESS")))
 
-    # 10. Suppress leaked Blender-only shortcuts (Tab Edit Mode, G Grab, R Rotate, X Delete popup, N/T sidebars)
-    for leak_key in ("TAB", "G", "R", "X", "N", "T"):
+    # 10. Suppress leaked Blender-only shortcuts (Tab Edit Mode, G Grab, R Rotate, N/T sidebars)
+    for leak_key in ("TAB", "G", "R", "N", "T"):
         _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.noop", leak_key, "PRESS")))
 
 

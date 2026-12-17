@@ -28,12 +28,14 @@ class HAMMERPP_MT_edit(bpy.types.Menu):
         layout.operator("ed.undo", text="Undo (Ctrl+Z)")
         layout.operator("ed.redo", text="Redo (Ctrl+Y)")
         layout.separator()
-        layout.operator("view3d.copybuffer", text="Copy (Ctrl+C)")
-        layout.operator("view3d.pastebuffer", text="Paste (Ctrl+V)")
+        layout.operator("hammerpp.cut_selected", text="Cut (Ctrl+X)")
+        layout.operator("hammerpp.copy_selected", text="Copy (Ctrl+C)")
+        layout.operator("hammerpp.paste_selected", text="Paste (Ctrl+V)")
         layout.operator("hammerpp.paste_special", text="Paste Special... (Ctrl+Shift+V)")
+        layout.operator("hammerpp.select_all", text="Select All (Ctrl+A)")
         layout.operator("hammerpp.search_replace", text="Find & Replace... (Ctrl+Shift+F)")
         layout.separator()
-        layout.operator("object.delete", text="Delete")
+        layout.operator("hammerpp.delete_selected", text="Delete (Del)")
         layout.operator("hammerpp.object_properties", text="Properties (Alt+Enter)")
 
 
@@ -76,6 +78,7 @@ class HAMMERPP_MT_view(bpy.types.Menu):
         layout.operator("hammerpp.quickhide_unhide_all", text="Unhide All QuickHidden (U)")
         layout.separator()
         layout.operator("hammerpp.center_on_map", text="Center Viewports on Map (Home)")
+        layout.operator("hammerpp.toggle_maximize_viewport", text="Maximize / Restore Viewport (Shift+Z)")
         layout.operator("hammerpp.reset_quad_view", text="Reset 4-Viewport Layout")
 
 

@@ -465,6 +465,16 @@ def apply_3d_viewport_mode(context, mode: str = None):
             space.shading.light = "STUDIO"
             space.shading.color_type = "TEXTURE"
             space.shading.show_backface_culling = True
+        elif mode == "SHADED_ALPHA":
+            space.shading.type = "MATERIAL"
+            if hasattr(space.shading, "use_scene_lights"):
+                space.shading.use_scene_lights = False
+            if hasattr(space.shading, "use_scene_world"):
+                space.shading.use_scene_world = False
+            sync_tool_and_nodraw_materials(
+                hide_nodraw=not st.show_nodraw_brushes,
+                hide_tools=not st.show_toolbrushes,
+            )
         elif mode == "LIGHTING_PREVIEW":
             space.shading.type = "RENDERED"
             if hasattr(space.shading, "use_scene_lights_render"):

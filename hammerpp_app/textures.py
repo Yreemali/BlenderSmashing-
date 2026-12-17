@@ -44,6 +44,86 @@ def mount_extra_dir(dir_path: str):
         _mount_dir_and_vpks(mgr, dir_path)
 
 
+def mount_bsp_pakfile_for_vmf(vmf_path: str):
+    """If a matching compiled .bsp exists (same folder or GMod maps/), mount its ZIP pakfile (lump 40) so packed map textures & models load!"""
+    import struct
+    import zipfile
+    mgr = _get_asset_manager()
+    if mgr is None or not vmf_path:
+        return
+    stem = os.path.splitext(os.path.basename(vmf_path))[0].lower()
+    map_dir = os.path.dirname(os.path.abspath(vmf_path))
+    search_dirs = [map_dir]
+    home = os.path.expanduser("~")
+    for rel in (
+        ".local/share/Steam/steamapps/common/GarrysMod/garrysmod/maps",
+        ".steam/steam/steamapps/common/GarrysMod/garrysmod/maps",
+    ):
+        d = os.path.join(home, rel)
+        if os.path.isdir(d):
+            search_dirs.append(d)
+
+    # Find all exact or prefix-matching .bsp files that actually contain a non-empty pakfile (lump 40)
+    candidates = []
+    for sdir in search_dirs:
+        if not os.path.isdir(sdir):
+            continue
+        for fn in os.listdir(sdir):
+            if not fn.lower().endswith(".bsp"):
+                continue
+            bstem = fn[:-4].lower()
+            if bstem == stem:
+                score = 1000
+            else:
+                common = 0
+                for a, b in zip(stem, bstem):
+                    if a == b:
+                        common += 1
+                    else:
+                        break
+                score = common if common >= 10 else 0
+            if score > 0:
+                candidates.append((score, os.path.join(sdir, fn)))
+
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    for _score, bsp_path in candidates:
+        try:
+            with open(bsp_path, "rb") as f:
+                hdr = f.read(8 + 64 * 16)
+                if len(hdr) < 8 + 41 * 16 or hdr[:4] != b"VBSP":
+                    continue
+                lump_ofs, lump_len = struct.unpack_from("<ii", hdr, 8 + 40 * 16)
+                if lump_ofs <= 0 or lump_len <= 0:
+                    continue
+                cache_dir = os.path.join(home, ".cache", "blendersmashing", "bsp_pak", os.path.splitext(os.path.basename(bsp_path))[0].lower())
+                marker = os.path.join(cache_dir, ".extracted")
+                if not os.path.isfile(marker):
+                    f.seek(lump_ofs)
+                    pak_bytes = f.read(lump_len)
+                    import io
+                    os.makedirs(cache_dir, exist_ok=True)
+                    with zipfile.ZipFile(io.BytesIO(pak_bytes)) as zf:
+                        for info in zf.infolist():
+                            if info.is_dir():
+                                continue
+                            rel = info.filename.replace("\\", "/").lstrip("/").lower()
+                            if not rel or ".." in rel.split("/"):
+                                continue
+                            out_p = os.path.join(cache_dir, rel)
+                            os.makedirs(os.path.dirname(out_p), exist_ok=True)
+                            try:
+                                with open(out_p, "wb") as out_f:
+                                    out_f.write(zf.read(info))
+                            except Exception:
+                                continue
+                    with open(marker, "w") as mf:
+                        mf.write(bsp_path)
+                mgr.add_search_dir(cache_dir)
+                break
+        except Exception:
+            continue
+
+
 def _mount_gmas_in_dir(mgr, root_dir: str):
     if not os.path.isdir(root_dir):
         return

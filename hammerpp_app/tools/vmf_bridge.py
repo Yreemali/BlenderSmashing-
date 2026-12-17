@@ -282,10 +282,11 @@ def _create_point_entity_object(ent_blk, collection):
 def import_vmf_into_scene(context, vmf_path: str):
     if sc is None:
         raise RuntimeError("_source_core C++20 module not loaded")
-    # Also mount map directory and its parent for map-local custom materials/models
+    # Also mount map directory, its parent, and any matching .bsp pakfile (lump 40) for packed map textures & models
     map_dir = os.path.dirname(os.path.abspath(vmf_path))
     textures.mount_extra_dir(map_dir)
     textures.mount_extra_dir(os.path.dirname(map_dir))
+    textures.mount_bsp_pakfile_for_vmf(vmf_path)
 
     doc = sc.VmfDocument.load_file(vmf_path)
     scene = context.scene

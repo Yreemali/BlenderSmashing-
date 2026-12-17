@@ -110,6 +110,7 @@ _MODE_TITLES = {
     "FLAT": "3D Flat",
     "TEXTURED": "3D Textured",
     "SHADED": "Textured Shaded",
+    "SHADED_ALPHA": "3D Textured (Real Alpha)",
     "LIGHTING_PREVIEW": "3D Lighting Preview",
 }
 
@@ -259,8 +260,9 @@ class HammerPPState(bpy.types.PropertyGroup):
             ("WIREFRAME", "3D Wireframe", "Wireframe view"),
             ("FLAT", "3D Flat", "Flat shaded view"),
             ("TEXTURED", "3D Textured", "Textured polygons"),
-            ("SHADED", "3D Shaded Textured Polygons", "Shaded textured polygons"),
-            ("LIGHTING_PREVIEW", "3D Lighting Preview", "Eevee Source Lighting Preview"),
+            ("SHADED", "3D Shaded Textured Polygons", "Fast Hammer 2013 shaded textured polygons"),
+            ("SHADED_ALPHA", "3D Textured (Real Alpha)", "GPU shaded polygons with true alpha on foliage, glass, triggers & hidden nodraw"),
+            ("LIGHTING_PREVIEW", "3D Lighting Preview", "Eevee Source Lighting Preview (F5)"),
         ],
         default="SHADED",
         update=_on_viewport_3d_mode_change,
