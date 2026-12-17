@@ -1,5 +1,6 @@
 # Build outputs & local caches
 build/
+dist/
 __pycache__/
 *.py[cod]
 *.so
