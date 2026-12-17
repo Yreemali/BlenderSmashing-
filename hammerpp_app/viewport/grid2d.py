@@ -126,6 +126,8 @@ def _get_cached_entity_helper_batches(scene, shader):
             lines_light.extend(_spot_cone_lines((p.x, p.y, p.z), 0.0, 0.7))
         elif cls.startswith("light"):
             lines_light.extend(_octahedron_lines((p.x, p.y, p.z), 8.0))
+        elif cls.startswith("info_node"):
+            node_points.append((p.x, p.y, p.z))
 
     line_batches = []
     for verts, col in (
@@ -337,8 +339,12 @@ def _draw_2d_and_3d_overlays_impl():
 
     gpu.state.depth_test_set("NONE")
 
-    # 3. Hammer++ Red Selection Bounding Box + 8 White Drag Handles in 2D
-    sel = [o for o in ctx.view_layer.objects if o.select_get()]
+    # 3. Hammer++ Red Selection Bounding Box + 8 White Drag Handles in 2D (uses cached selection!)
+    if role != "camera":
+        from . import gpu_2d_renderer
+        sel = gpu_2d_renderer.get_selected_objects(ctx)
+    else:
+        sel = []
     if sel and role != "camera":
         all_pts = []
         for obj in sel:

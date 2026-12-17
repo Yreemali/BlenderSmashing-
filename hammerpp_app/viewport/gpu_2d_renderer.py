@@ -40,20 +40,44 @@ def clear_marquee_2d():
     _MARQUEE_2D_BOX = None
 
 
+_SEL_OBJS_CACHE = {"ts": 0.0, "active": "", "names": []}
+
+
+def invalidate_selection_cache():
+    _SEL_OBJS_CACHE["ts"] = 0.0
+
+
 def get_selected_objects(context):
-    """Return all selected objects in the view_layer regardless of per-viewport show_object_viewport_mesh."""
-    return [o for o in context.view_layer.objects if o.select_get()]
+    """Fast cached list of selected objects in view_layer (eliminates per-frame 5000-object scans!)."""
+    now = time.monotonic()
+    act = context.view_layer.objects.active
+    act_name = act.name if act is not None else ""
+    if (now - _SEL_OBJS_CACHE["ts"]) < 0.20 and _SEL_OBJS_CACHE["active"] == act_name:
+        res = []
+        objs = bpy.data.objects
+        for n in _SEL_OBJS_CACHE["names"]:
+            o = objs.get(n)
+            if o is not None:
+                res.append(o)
+        return res
+    sel = [o for o in context.view_layer.objects if o.select_get()]
+    _SEL_OBJS_CACHE["ts"] = now
+    _SEL_OBJS_CACHE["active"] = act_name
+    _SEL_OBJS_CACHE["names"] = [o.name for o in sel]
+    return sel
 
 
 def deselect_all_objects(context):
     for o in context.view_layer.objects:
         if o.select_get():
             o.select_set(False)
+    invalidate_selection_cache()
 
 
 def invalidate_2d_wire_cache():
     """Force rebuild of the GPU-batched 2D wireframe VBOs on the next redraw."""
     _WIRE_CACHE["dirty"] = True
+    invalidate_selection_cache()
 
 
 def _is_identity_matrix(mat) -> bool:
@@ -126,27 +150,12 @@ _BUCKET_COLORS = {
 
 
 def get_or_build_2d_wire_batches(scene, shader):
-    """Pack every visible mesh in the map into 6 persistent GPU VRAM VBOs (zero per-object CPU draws!)."""
-    now = time.monotonic()
+    """Pack every visible mesh in the map into 7 persistent GPU VRAM VBOs (O(1) per-frame cache check!)."""
     objs = scene.objects
     n_objs = len(objs)
 
-    # Lightweight visibility signature (checked at most once every 0.4s unless dirty)
-    if (
-        not _WIRE_CACHE["dirty"]
-        and _WIRE_CACHE["count"] == n_objs
-        and (now - _WIRE_CACHE["ts"]) < 0.4
-    ):
-        return _WIRE_CACHE["batches"]
-
-    vis_sig = sum(1 for o in objs if o.type == "MESH" and not o.hide_viewport)
-    if (
-        not _WIRE_CACHE["dirty"]
-        and _WIRE_CACHE["count"] == n_objs
-        and _WIRE_CACHE["vis_sig"] == vis_sig
-        and _WIRE_CACHE["batches"]
-    ):
-        _WIRE_CACHE["ts"] = now
+    # O(1) cache hit: only rebuild when explicitly invalidated or object count changes
+    if not _WIRE_CACHE["dirty"] and _WIRE_CACHE["count"] == n_objs and _WIRE_CACHE["batches"]:
         return _WIRE_CACHE["batches"]
 
     buckets = {k: [] for k in _BUCKET_COLORS}
@@ -178,8 +187,6 @@ def get_or_build_2d_wire_batches(scene, shader):
 
     _WIRE_CACHE["dirty"] = False
     _WIRE_CACHE["count"] = n_objs
-    _WIRE_CACHE["vis_sig"] = vis_sig
-    _WIRE_CACHE["ts"] = now
     _WIRE_CACHE["batches"] = batches
     return batches
 

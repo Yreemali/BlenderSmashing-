@@ -102,11 +102,24 @@ def _build_disp_object(disp, quad_pts, face_normal, name: str, material: str, co
     if side_uv is not None:
         tex_w, tex_h = textures.get_material_tex_size(mat)
         uv_layer = mesh.uv_layers.new(name="Valve220")
+        # Source computes displacement UVs from the FLAT base quad (not the displaced elevation!)
+        q0, q1, q2, q3 = quad_pts[0], quad_pts[1], quad_pts[2], quad_pts[3]
+        base_uvs = []
+        denom = float(max(1, sv - 1))
+        for r in range(sv):
+            fv = r / denom
+            for c in range(sv):
+                fu = c / denom
+                # Bilinear interpolation on base quad
+                bx = (1 - fu) * (1 - fv) * q0.x + fu * (1 - fv) * q1.x + fu * fv * q2.x + (1 - fu) * fv * q3.x
+                by = (1 - fu) * (1 - fv) * q0.y + fu * (1 - fv) * q1.y + fu * fv * q2.y + (1 - fu) * fv * q3.y
+                bz = (1 - fu) * (1 - fv) * q0.z + fu * (1 - fv) * q1.z + fu * fv * q2.z + (1 - fu) * fv * q3.z
+                uv = side_uv.compute_uv(sc.Vec3(bx, by, bz), tex_w, tex_h)
+                base_uvs.append((uv.x, 1.0 - uv.y))
         for poly in mesh.polygons:
             for li in poly.loop_indices:
                 vi = mesh.loops[li].vertex_index
-                uv = side_uv.compute_uv(verts[vi], tex_w, tex_h)
-                uv_layer.data[li].uv = (uv.x, 1.0 - uv.y)
+                uv_layer.data[li].uv = base_uvs[vi]
     mesh.update()
 
     obj = bpy.data.objects.new(name, mesh)
@@ -163,6 +176,11 @@ def _create_point_entity_object(ent_blk, collection):
                 obj.rotation_euler = (roll, pitch, yaw)
             except Exception:
                 pass
+    elif cls.startswith("info_node"):
+        # Keep AI navigation nodes lightweight (hundreds per RP map) — drawn in 1 GPU POINTS batch
+        obj = bpy.data.objects.new(f"{cls}_{ent_id}", None)
+        obj.empty_display_type = "PLAIN_AXES"
+        obj.empty_display_size = 0.01
     else:
         helper_mesh = textures.get_or_create_editor_helper_mesh(cls)
         obj = bpy.data.objects.new(f"{cls}_{ent_id}", helper_mesh)

@@ -192,7 +192,7 @@ def sync_source_lights(scene, enable_shadows: bool = True):
             has_sun = True
             sun_rgb = rgb
             ldata.type = "SUN"
-            ldata.energy = max(0.35, min(12.0, bright / 140.0))
+            ldata.energy = max(0.65, min(6.0, bright / 200.0))
             if hasattr(ldata, "angle"):
                 ldata.angle = math.radians(1.5)
             ldata.use_shadow = bool(enable_shadows)
@@ -203,26 +203,44 @@ def sync_source_lights(scene, enable_shadows: bool = True):
             if amb_str:
                 a_rgb, a_br = _parse_rgb_brightness(amb_str, default_rgb=(0.55, 0.65, 0.80), default_bright=120.0)
                 ambient_rgb = a_rgb
-                ambient_strength = max(0.20, min(2.5, a_br / 180.0))
+                ambient_strength = max(0.35, min(2.0, a_br / 140.0))
         elif cls == "light_spot":
             ldata.type = "SPOT"
-            # Calibrate for 1 Blender Unit = 1 Hammer Unit (~52.5 HU/m => ~2750x area scale)
-            ldata.energy = max(500.0, min(8000000.0, bright * 2600.0))
+            ldata.energy = max(250.0, min(2500000.0, bright * 650.0))
             outer = float(kv.get("_cone", "45") or "45")
             inner = float(kv.get("_inner_cone", "30") or "30")
             ldata.spot_size = math.radians(max(5.0, min(175.0, outer * 2.0)))
             ldata.spot_blend = max(0.05, min(1.0, 1.0 - (inner / max(outer, 1.0))))
             if hasattr(ldata, "shadow_soft_size"):
                 ldata.shadow_soft_size = 8.0
+            # Respect Source _zero_percent_distance / _fifty_percent_distance so lights don't bleed through walls
+            try:
+                zdist = float(kv.get("_zero_percent_distance", "0") or "0")
+                fdist = float(kv.get("_fifty_percent_distance", "0") or "0")
+            except Exception:
+                zdist, fdist = 0.0, 0.0
+            cutoff = zdist if zdist > 32.0 else (fdist * 3.0 if fdist > 16.0 else max(192.0, min(1600.0, math.sqrt(max(1.0, bright)) * 32.0)))
+            if hasattr(ldata, "use_custom_distance"):
+                ldata.use_custom_distance = True
+                ldata.cutoff_distance = cutoff
             obj.rotation_euler = source_angles_to_blender_light_euler(
                 kv.get("angles", "0 0 0"), kv.get("pitch", "")
             )
             local_lights.append((bright, ldata))
         else:  # light
             ldata.type = "POINT"
-            ldata.energy = max(500.0, min(8000000.0, bright * 2400.0))
+            ldata.energy = max(250.0, min(2500000.0, bright * 650.0))
             if hasattr(ldata, "shadow_soft_size"):
                 ldata.shadow_soft_size = 12.0
+            try:
+                zdist = float(kv.get("_zero_percent_distance", "0") or "0")
+                fdist = float(kv.get("_fifty_percent_distance", "0") or "0")
+            except Exception:
+                zdist, fdist = 0.0, 0.0
+            cutoff = zdist if zdist > 32.0 else (fdist * 3.0 if fdist > 16.0 else max(192.0, min(1400.0, math.sqrt(max(1.0, bright)) * 28.0)))
+            if hasattr(ldata, "use_custom_distance"):
+                ldata.use_custom_distance = True
+                ldata.cutoff_distance = cutoff
             local_lights.append((bright, ldata))
 
     # Keep EEVEE Next shadow maps lightweight on huge RP maps:
@@ -332,11 +350,13 @@ def sync_world_sky_and_fog(scene, ambient_rgb, ambient_strength, sun_rgb):
         nt.links.new(vol.outputs["Volume"], out.inputs["Volume"])
 
 
-def set_tool_materials_preview_mode(hide_tools: bool):
-    """Make TOOLS/TOOLSSKYBOX, TOOLSNODRAW, TOOLSTRIGGER, TOOLSCLIP invisible & shadowless in Lighting Preview."""
+def sync_tool_and_nodraw_materials(hide_nodraw: bool, hide_tools: bool):
+    """Independently toggle TOOLS/TOOLSNODRAW and other TOOLS/* materials transparent vs visible."""
     for mat in bpy.data.materials:
         if not is_tool_material_name(mat.name) or not mat.use_nodes or mat.node_tree is None:
             continue
+        is_nd = "NODRAW" in mat.name.upper()
+        should_hide = hide_nodraw if is_nd else hide_tools
         nt = mat.node_tree
         out_node = None
         bsdf_node = None
@@ -351,7 +371,7 @@ def set_tool_materials_preview_mode(hide_tools: bool):
         if out_node is None:
             continue
 
-        if hide_tools:
+        if should_hide:
             if transp_node is None:
                 transp_node = nt.nodes.new("ShaderNodeBsdfTransparent")
             for lnk in list(out_node.inputs["Surface"].links):
@@ -366,6 +386,11 @@ def set_tool_materials_preview_mode(hide_tools: bool):
                 for lnk in list(out_node.inputs["Surface"].links):
                     nt.links.remove(lnk)
                 nt.links.new(bsdf_node.outputs["BSDF"], out_node.inputs["Surface"])
+
+
+def set_tool_materials_preview_mode(hide_tools: bool):
+    """Make TOOLS/TOOLSSKYBOX, TOOLSNODRAW, TOOLSTRIGGER, TOOLSCLIP invisible & shadowless in Lighting Preview."""
+    sync_tool_and_nodraw_materials(hide_nodraw=hide_tools, hide_tools=hide_tools)
 
 
 def apply_3d_viewport_mode(context, mode: str = None):

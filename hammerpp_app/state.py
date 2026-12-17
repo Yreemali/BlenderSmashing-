@@ -43,30 +43,55 @@ def _on_visgroup_toggle(self, context):
     gpu_2d_renderer.invalidate_2d_wire_cache()
 
 
+_TOOL_MAT_TOKENS = (
+    "TOOLS/", "TOOLS\\", "TRIGGER", "CLIP", "INVISIBLE", "HINT", "SKIP",
+    "AREAPORTAL", "OCCLUDER", "BLOCKLIGHT", "BLOCKLOS", "BLOCKBULLETS", "FOG", "ORIGIN",
+)
+
+
+def _is_nodraw_mat(name: str) -> bool:
+    return "NODRAW" in (name or "").upper()
+
+
+def _is_tool_mat(name: str) -> bool:
+    u = (name or "").upper()
+    return any(tok in u for tok in _TOOL_MAT_TOKENS)
+
+
 def _on_display_filter_change(self, context):
     scene = context.scene
     st = scene.hammerpp
     for obj in scene.objects:
-        if obj.get("source_quickhidden", False):
+        if obj.get("source_quickhidden", False) or obj.get("source_has_disp", False):
             continue
         stype = (obj.get("source_type", "") or "").lower()
         cls = (obj.get("source_classname", "") or "").lower()
         if stype == "brush":
-            # Check if brush is a tool brush or nodraw-only
             mats = [m.name.upper() for m in (obj.data.materials if obj.data else []) if m]
-            is_tool = bool(mats) and all(
-                any(k in m for k in ("TOOLS/", "TRIGGER", "CLIP", "INVISIBLE", "HINT", "SKIP", "AREAPORTAL", "OCCLUDER"))
-                for m in mats
+            is_nodraw_only = bool(mats) and all(_is_nodraw_mat(m) for m in mats)
+            is_tool_brush = (
+                cls.startswith(("trigger_", "func_clip", "func_areaportal", "func_occluder"))
+                or (bool(mats) and all(_is_tool_mat(m) or _is_nodraw_mat(m) for m in mats) and not is_nodraw_only)
             )
-            is_nodraw = bool(mats) and all("NODRAW" in m for m in mats)
-            if is_nodraw:
+            if is_nodraw_only:
                 obj.hide_viewport = not st.show_nodraw_brushes
-            elif is_tool or cls.startswith("trigger_"):
+            elif is_tool_brush:
                 obj.hide_viewport = not st.show_toolbrushes
         elif stype == "displacement":
             obj.hide_viewport = not st.disp_draw_3d
         elif obj.get("source_is_editor_helper", False):
             obj.hide_viewport = not st.show_helpers
+
+    # Also update per-material transparency for NODRAW & toolbrushes (works on mixed brushes in Material/Lighting modes!)
+    try:
+        from .tools import lighting_preview
+        lighting_preview.sync_tool_and_nodraw_materials(
+            hide_nodraw=not st.show_nodraw_brushes,
+            hide_tools=not st.show_toolbrushes or (st.viewport_3d_mode == "LIGHTING_PREVIEW" and st.preview_hide_toolbrushes),
+        )
+    except Exception:
+        pass
+
     from .viewport import gpu_2d_renderer
     gpu_2d_renderer.invalidate_2d_wire_cache()
     screen = getattr(context, "screen", None)

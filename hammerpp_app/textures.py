@@ -340,13 +340,14 @@ def get_or_create_mdl_mesh(model_path: str):
         mesh = bpy.data.meshes.new(key)
         mesh.from_pydata(verts, [], faces)
 
-        # Assign real Source StudioModel UVs from .vvd
+        # Assign real Source StudioModel UVs from .vvd (flip V to match vertically-flipped VTF images)
         uv_layer = mesh.uv_layers.new(name="UVMap")
         for poly in mesh.polygons:
             for li in poly.loop_indices:
                 vi = mesh.loops[li].vertex_index
                 if vi < len(uvs):
-                    uv_layer.data[li].uv = uvs[vi]
+                    u, v = uvs[vi]
+                    uv_layer.data[li].uv = (u, 1.0 - v)
 
         if mdl.materials:
             mesh.materials.append(get_or_create_source_material(mdl.materials[0]))
@@ -568,6 +569,8 @@ def get_or_create_source_material(mat_name: str):
                 img = _make_missing_checker_image()
             mat.diffuse_color = (0.72, 0.44, 0.16, 1.0) if "GENERIC01B" in key else (0.55, 0.22, 0.52, 1.0)
         else:
+            mat["source_tex_w"] = int(img.size[0]) if img.size[0] > 0 else 512
+            mat["source_tex_h"] = int(img.size[1]) if img.size[1] > 0 else 512
             mat.diffuse_color = (0.55, 0.57, 0.60, 1.0)
 
     tex_node.image = img
