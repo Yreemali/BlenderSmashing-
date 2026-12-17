@@ -45,24 +45,26 @@ jobs:
       - name: Build BlenderSmashing++ (Blender 4.5 Fork)
         shell: pwsh
         run: |
+          $libDir = ("$PWD/third_party/blender/lib/windows_x64") -replace '\\', '/'
           cmake -S third_party/blender -B build/blender `
             -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
             -C cmake/hammerpp_blender_win.cmake `
-            -DLIBDIR="$PWD/third_party/blender/lib/windows_x64"
+            -DLIBDIR="$libDir"
           ninja -C build/blender install
 
       - name: Build Clean-Room C++20 source_core (vbsp/vvis/vrad + _source_core.pyd)
         shell: pwsh
         run: |
-          $pyDir = "$PWD/third_party/blender/lib/windows_x64/python"
-          $zlibDir = "$PWD/third_party/blender/lib/windows_x64/zlib"
-          & "$pyDir/bin/python.exe" -m pip install --quiet pybind11
-          $pybindDir = (& "$pyDir/bin/python.exe" -c "import pybind11; print(pybind11.get_cmake_dir())").Trim()
+          $libDir = ("$PWD/third_party/blender/lib/windows_x64") -replace '\\', '/'
+          $pyExe = (Get-ChildItem -Path "$PWD/third_party/blender/lib/windows_x64/python" -Recurse -Filter "python.exe" | Select-Object -First 1).FullName -replace '\\', '/'
+          $zlibDir = "$libDir/zlib"
+          & "$pyExe" -m pip install --quiet pybind11
+          $pybindDir = ((& "$pyExe" -c "import pybind11; print(pybind11.get_cmake_dir())").Trim()) -replace '\\', '/'
           cmake -S source_core -B build/source_core `
             -G Ninja `
             -DCMAKE_BUILD_TYPE=Release `
-            -DPython_EXECUTABLE="$pyDir/bin/python.exe" `
+            -DPython_EXECUTABLE="$pyExe" `
             -Dpybind11_DIR="$pybindDir" `
             -DZLIB_ROOT="$zlibDir"
           ninja -C build/source_core
