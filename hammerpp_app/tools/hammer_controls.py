@@ -111,7 +111,7 @@ class HAMMERPP_OT_fly_step_3d(bpy.types.Operator):
             elif event.value == "RELEASE":
                 self.keys.discard(event.type)
             if not self.keys:
-                context.window_manager.event_timer_remove(self._timer)
+                self.cancel(context)
                 return {"FINISHED"}
             return {"RUNNING_MODAL"}
 
@@ -121,7 +121,7 @@ class HAMMERPP_OT_fly_step_3d(bpy.types.Operator):
             self._last_time = now
             # If the UI froze for >0.35s, a key-release event may have been dropped — stop cleanly!
             if dt > 0.35:
-                context.window_manager.event_timer_remove(self._timer)
+                self.cancel(context)
                 return {"FINISHED"}
             self._apply_step(context, dt)
             return {"RUNNING_MODAL"}
@@ -136,7 +136,7 @@ class HAMMERPP_OT_fly_step_3d(bpy.types.Operator):
             if self.ctrl_held:
                 _HANDOFF_MOVE_KEYS.add("LEFT_CTRL")
             self.cancel(context)
-            return {"PASS_THROUGH"}
+            return {"FINISHED", "PASS_THROUGH"}
 
         if event.type in {"ESC", "WINDOW_DEACTIVATE"}:
             self.cancel(context)
