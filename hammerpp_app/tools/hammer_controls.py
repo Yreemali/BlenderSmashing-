@@ -167,15 +167,17 @@ class HAMMERPP_OT_wheel_3d_dolly(bpy.types.Operator):
 
 
 class HAMMERPP_OT_mmb_pan_2d(bpy.types.Operator):
-    """Middle Mouse Button Pan in 2D orthographic viewports (since 2D rotation is locked)."""
+    """Middle Mouse Button: Pan in 2D orthographic viewports, First-Person Look in 3D viewport (never 3rd-person orbit)."""
     bl_idname = "hammerpp.mmb_pan_2d"
-    bl_label = "2D Viewport Middle-Mouse Pan"
-    bl_description = "Pan 2D orthographic viewports with Middle Mouse Button drag"
+    bl_label = "MMB 2D Pan / 3D First-Person Look"
+    bl_description = "Pan 2D viewports or look around in first-person in 3D viewport with Middle Mouse Button"
 
     def invoke(self, context, event):
         r3d = context.region_data
-        if r3d is None or r3d.view_perspective == "PERSP":
+        if r3d is None:
             return {"PASS_THROUGH"}
+        if r3d.view_perspective == "PERSP":
+            return bpy.ops.hammerpp.mouselook_3d("INVOKE_DEFAULT")
         return bpy.ops.view3d.move("INVOKE_DEFAULT")
 
 

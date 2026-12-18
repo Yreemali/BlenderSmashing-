@@ -22,6 +22,7 @@ _BLOCKED_BLENDER_OPS = {
     "object.move_to_collection",
     "object.link_to_collection",
     "collection.create",
+    "view3d.rotate",
     "view3d.object_mode_pie_or_toggle",
     "view3d.snap_cursor_to_center",
     "view3d.view_all",
