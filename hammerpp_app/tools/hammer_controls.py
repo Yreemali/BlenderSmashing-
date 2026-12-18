@@ -6,6 +6,9 @@ from mathutils import Matrix, Vector
 from ..viewport import grid2d
 
 
+_HANDOFF_MOVE_KEYS = set()
+
+
 def _snap(val: float, grid: float, enabled: bool) -> float:
     if not enabled or grid <= 0.0:
         return round(val, 2)
@@ -122,6 +125,18 @@ class HAMMERPP_OT_fly_step_3d(bpy.types.Operator):
                 return {"FINISHED"}
             self._apply_step(context, dt)
             return {"RUNNING_MODAL"}
+
+        if event.type in {"MIDDLEMOUSE", "RIGHTMOUSE", "Z"} and event.value == "PRESS":
+            # Hand off currently held movement keys to mouselook_3d / fly_camera and terminate cleanly
+            # so WASD keys can NEVER get stuck if released while holding MMB/RMB!
+            _HANDOFF_MOVE_KEYS.clear()
+            _HANDOFF_MOVE_KEYS.update(self.keys)
+            if self.shift_held:
+                _HANDOFF_MOVE_KEYS.add("LEFT_SHIFT")
+            if self.ctrl_held:
+                _HANDOFF_MOVE_KEYS.add("LEFT_CTRL")
+            self.cancel(context)
+            return {"PASS_THROUGH"}
 
         if event.type in {"ESC", "WINDOW_DEACTIVATE"}:
             self.cancel(context)
@@ -600,7 +615,8 @@ class HAMMERPP_OT_mouselook_3d(bpy.types.Operator):
         self.prev_x = event.mouse_x
         self.prev_y = event.mouse_y
         self.moved = False
-        self.keys = set()
+        self.keys = set(_HANDOFF_MOVE_KEYS)
+        _HANDOFF_MOVE_KEYS.clear()
         self._last_time = time.monotonic()
 
         rot_mat = r3d.view_rotation.to_matrix()
