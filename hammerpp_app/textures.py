@@ -591,15 +591,15 @@ def _classify_simple_tool_material(key: str):
     if "PLAYERCLIP" in key or "PLAYER_CLIP" in key or "PLAYER_CLIMB" in key or "PLAYERCLIMB" in key:
         return ("TEX_TOOL_PLAYERCLIP", (0.90, 0.14, 0.14, 0.45), True, "P-CLIP")
     if "NPCCLIP" in key or "NPC_CLIP" in key:
-        return ("TEX_TOOL_NPCCLIP", (0.58, 0.24, 0.80, 0.42), True, "NPC CLIP")
+        return ("TEX_TOOL_NPCCLIP", (0.64, 0.20, 0.78, 0.42), True, "NPC CLIP")
     if "CLIP" in key:
-        return ("TEX_TOOL_CLIP", (0.84, 0.18, 0.40, 0.42), True, "CLIP")
+        return ("TEX_TOOL_CLIP", (0.86, 0.14, 0.18, 0.45), True, "CLIP")
     if "HINT" in key:
         return ("TEX_TOOL_HINT", (0.18, 0.72, 0.30, 0.40), True, "HINT")
     if "SKIP" in key:
         return ("TEX_TOOL_SKIP", (0.52, 0.72, 0.18, 0.40), True, "SKIP")
     if "INVISIBLE" in key:
-        return ("TEX_TOOL_INVIS", (0.20, 0.72, 0.78, 0.38), True, "INVIS")
+        return ("TEX_TOOL_INVIS", (0.82, 0.20, 0.22, 0.42), True, "INVIS")
     if "AREAPORTAL" in key:
         return ("TEX_TOOL_PORTAL", (0.12, 0.78, 0.72, 0.45), True, "PORTAL")
     if "OCCLUDER" in key:
