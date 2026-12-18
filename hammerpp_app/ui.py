@@ -25,8 +25,8 @@ class HAMMERPP_MT_edit(bpy.types.Menu):
 
     def draw(self, context):
         layout = self.layout
-        layout.operator("ed.undo", text="Undo (Ctrl+Z)")
-        layout.operator("ed.redo", text="Redo (Ctrl+Y)")
+        layout.operator("hammerpp.safe_undo", text="Undo (Ctrl+Z)")
+        layout.operator("hammerpp.safe_redo", text="Redo (Ctrl+Y)")
         layout.separator()
         layout.operator("hammerpp.cut_selected", text="Cut (Ctrl+X)")
         layout.operator("hammerpp.copy_selected", text="Copy (Ctrl+C)")
@@ -488,14 +488,19 @@ class HAMMERPP_PT_filter_control(bpy.types.Panel):
 
         box = layout.box()
         col = box.column(align=True)
-        want_auto = (st.visgroup_tab == "AUTO")
-        count = 0
-        for vg in st.visgroups:
-            if vg.is_auto == want_auto:
-                col.prop(vg, "visible", text=vg.name)
-                count += 1
-        if count == 0:
-            col.label(text="(No User VisGroups)")
+        if st.visgroup_tab == "CORDON":
+            col.prop(st, "cordon_enabled", text="Cordon Active (Alt+C)")
+            col.operator("hammerpp.edit_cordon", text="Edit Cordon Bounds")
+            col.label(text="Compile & view only inside cordon box")
+        else:
+            want_auto = (st.visgroup_tab == "AUTO")
+            count = 0
+            for vg in st.visgroups:
+                if vg.is_auto == want_auto:
+                    col.prop(vg, "visible", text=vg.name)
+                    count += 1
+            if count == 0:
+                col.label(text="(No User VisGroups)")
 
         row = layout.row(align=True)
         row.operator("hammerpp.visgroup_mark", text="Mark")

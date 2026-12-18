@@ -997,6 +997,73 @@ class HAMMERPP_OT_create_prefab(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class HAMMERPP_OT_safe_undo(bpy.types.Operator):
+    """Safe Hammer++ Undo (Ctrl+Z): never rolls back past the loaded VMF, never spawns Blender's Cube or breaks 4 viewports."""
+    bl_idname = "hammerpp.safe_undo"
+    bl_label = "Undo (Ctrl+Z)"
+    bl_description = "Safely undo the last map edit without ever wiping the loaded VMF or breaking the 4-viewport layout"
+
+    def execute(self, context):
+        st = context.scene.hammerpp
+        had_vmf = bool(st.current_vmf_path)
+        prev_vmf = st.current_vmf_path
+        prev_n = len(context.scene.objects)
+        prev_v3d = sum(1 for a in context.screen.areas if a.type == "VIEW_3D") if context.screen else 4
+
+        try:
+            res = bpy.ops.ed.undo()
+        except Exception:
+            self.report({"INFO"}, "Nothing to undo")
+            return {"CANCELLED"}
+
+        new_st = bpy.context.scene.hammerpp
+        new_n = len(bpy.context.scene.objects)
+        has_blender_cube = (
+            "Cube" in bpy.data.objects
+            and not bpy.data.objects["Cube"].get("source_type")
+            and new_n <= 4
+        )
+        new_v3d = sum(1 for a in bpy.context.screen.areas if a.type == "VIEW_3D") if bpy.context.screen else prev_v3d
+
+        # Guard: if Undo rolled back before Open VMF (wiped map, spawned Blender Cube, or broke 4 viewports) -> Redo!
+        if (had_vmf and (new_st.current_vmf_path != prev_vmf or (prev_n > 5 and new_n == 0))) or has_blender_cube or (prev_v3d == 4 and new_v3d != 4):
+            try:
+                bpy.ops.ed.redo()
+            except Exception:
+                pass
+            self.report({"INFO"}, "Reached start of map edit history")
+            return {"CANCELLED"}
+
+        from ..viewport import gpu_2d_renderer, gpu_3d_renderer
+        gpu_2d_renderer.invalidate_2d_wire_cache()
+        gpu_3d_renderer.invalidate_3d_cache()
+        if bpy.context.screen:
+            for a in bpy.context.screen.areas:
+                if a.type == "VIEW_3D":
+                    a.tag_redraw()
+        return {"FINISHED"}
+
+
+class HAMMERPP_OT_safe_redo(bpy.types.Operator):
+    """Safe Hammer++ Redo (Ctrl+Y / Ctrl+Shift+Z) with instant 2D/3D GPU cache sync."""
+    bl_idname = "hammerpp.safe_redo"
+    bl_label = "Redo (Ctrl+Y)"
+
+    def execute(self, context):
+        try:
+            bpy.ops.ed.redo()
+        except Exception:
+            return {"CANCELLED"}
+        from ..viewport import gpu_2d_renderer, gpu_3d_renderer
+        gpu_2d_renderer.invalidate_2d_wire_cache()
+        gpu_3d_renderer.invalidate_3d_cache()
+        if bpy.context.screen:
+            for a in bpy.context.screen.areas:
+                if a.type == "VIEW_3D":
+                    a.tag_redraw()
+        return {"FINISHED"}
+
+
 class HAMMERPP_OT_noop(bpy.types.Operator):
     """Absorb Blender-only shortcuts (Tab, G, R, N, T) so they never leak into Hammer++."""
     bl_idname = "hammerpp.noop"
@@ -1028,6 +1095,8 @@ CLASSES = (
     HAMMERPP_OT_zoom_2d,
     HAMMERPP_OT_select_3d,
     HAMMERPP_OT_create_prefab,
+    HAMMERPP_OT_safe_undo,
+    HAMMERPP_OT_safe_redo,
     HAMMERPP_OT_noop,
 )
 

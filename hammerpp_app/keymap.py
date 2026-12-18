@@ -30,6 +30,13 @@ _BLOCKED_BLENDER_OPS = {
     "wm.save_as_mainfile",
     "wm.open_mainfile",
     "wm.read_homefile",
+    "wm.read_factory_settings",
+    "view3d.copybuffer",
+    "view3d.pastebuffer",
+    "mesh.primitive_cube_add",
+    "object.add",
+    "screen.screen_full_area",
+    "screen.workspace_cycle",
     "wm.toolbar_fallback_pie",
     "wm.toolbar",
     "screen.userpref_show",
@@ -281,16 +288,20 @@ def register():
     km_v3d = kc.keymaps.new(name="3D View", space_type="VIEW_3D")
     _bind_hammerpp_viewport_keys(km_v3d)
 
-    # Global Window shortcuts: VMF File I/O + Undo/Redo (replace Blender .blend Ctrl+S/O/N!)
+    # Global Window shortcuts: VMF File I/O + Safe Undo/Redo + Clipboard (prevent Blender Ctrl+X/Ctrl+N/Ctrl+Z resets!)
     km_win = kc.keymaps.new(name="Window", space_type="EMPTY")
     _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.new_map", "N", "PRESS", ctrl=True)))
     _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.open_vmf", "O", "PRESS", ctrl=True)))
     _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.save_vmf", "S", "PRESS", ctrl=True)))
     _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.save_vmf_as", "S", "PRESS", ctrl=True, shift=True)))
     _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.command_palette", "K", "PRESS", ctrl=True)))
-    _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("ed.undo", "Z", "PRESS", ctrl=True)))
-    _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("ed.redo", "Y", "PRESS", ctrl=True)))
-    _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("ed.redo", "Z", "PRESS", ctrl=True, shift=True)))
+    _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.safe_undo", "Z", "PRESS", ctrl=True)))
+    _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.safe_redo", "Y", "PRESS", ctrl=True)))
+    _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.safe_redo", "Z", "PRESS", ctrl=True, shift=True)))
+    _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.copy_selected", "C", "PRESS", ctrl=True)))
+    _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.cut_selected", "X", "PRESS", ctrl=True)))
+    _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.paste_selected", "V", "PRESS", ctrl=True)))
+    _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.select_all", "A", "PRESS", ctrl=True)))
 
     disable_conflicting_blender_keymaps()
 

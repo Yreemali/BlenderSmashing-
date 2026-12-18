@@ -11,28 +11,74 @@ from bpy.props import (
 
 
 def _on_visgroup_toggle(self, context):
-    want = self.name.lower()
+    want = self.name.strip().lower()
     vis = self.visible
+    st = context.scene.hammerpp
+
+    # Material-level Auto VisGroups toggle our native 3D renderer passes directly (0ms instant!)
+    if self.is_auto:
+        if want == "nodraw":
+            st.show_nodraw_brushes = vis
+            return
+        if want == "sky":
+            st.show_skybox_brushes = vis
+            return
+        if want == "water":
+            st.show_water = vis
+            return
+        if want == "displacements":
+            st.disp_draw_3d = vis
+            return
+        if want == "tool brushes":
+            st.show_toolbrushes = vis
+            return
+        if want == "sprites & ropes":
+            st.show_sprites = vis
+            return
+
     for obj in context.scene.objects:
         cls = (obj.get("source_classname", "") or "").lower()
         stype = (obj.get("source_type", "") or "").lower()
+        mats = [m.name.upper() for m in (obj.data.materials if obj.type == "MESH" and obj.data else []) if m]
         match = False
         if self.is_auto:
             if want == "world geometry" and cls == "worldspawn":
                 match = True
+            elif want == "black" and any("TOOLSBLACK" in m for m in mats):
+                match = True
+            elif want in ("world detail", "func detail") and cls == "func_detail":
+                match = True
             elif want == "brushes" and stype == "brush":
                 match = True
-            elif want == "displacements" and stype == "displacement":
+            elif want == "clip" and any("TOOLSCLIP" in m and "PLAYER" not in m and "NPC" not in m for m in mats):
                 match = True
-            elif want == "func detail" and cls == "func_detail":
+            elif want == "player clip" and any("PLAYERCLIP" in m for m in mats):
+                match = True
+            elif want == "npc clip" and any("NPCCLIP" in m or "NPC_CLIP" in m for m in mats):
+                match = True
+            elif want == "triggers" and (cls.startswith("trigger_") or any("TRIGGER" in m for m in mats)):
+                match = True
+            elif want == "hint / skip" and any("HINT" in m or "SKIP" in m for m in mats):
+                match = True
+            elif want == "areaportals / occluders" and (cls in ("func_areaportal", "func_occluder") or any("AREAPORTAL" in m or "OCCLUDER" in m for m in mats)):
+                match = True
+            elif want == "invisible" and any("INVISIBLE" in m for m in mats):
                 match = True
             elif want == "entities" and stype == "entity":
                 match = True
+            elif want == "point entities" and stype == "entity" and not obj.get("source_sides_json"):
+                match = True
+            elif want == "brush entities" and stype == "brush" and cls != "worldspawn":
+                match = True
             elif want == "lights" and cls.startswith("light"):
                 match = True
-            elif want == "triggers" and cls.startswith("trigger_"):
-                match = True
             elif want == "props" and cls.startswith("prop_"):
+                match = True
+            elif want == "overlays & decals" and cls in ("info_overlay", "infodecal"):
+                match = True
+            elif want == "soundscapes" and "soundscape" in cls:
+                match = True
+            elif want == "ai nodes" and cls.startswith("info_node"):
                 match = True
         else:
             if int(obj.get("source_visgroup_id", -1)) == self.visgroup_id:
@@ -319,8 +365,9 @@ class HammerPPState(bpy.types.PropertyGroup):
         items=[
             ("USER", "User", "User VisGroups"),
             ("AUTO", "Auto", "Auto VisGroups"),
+            ("CORDON", "Cordon", "Cordon Bounds"),
         ],
-        default="USER",
+        default="AUTO",
     )
     visgroups: CollectionProperty(type=HammerPPVisGroupItem)
     active_visgroup_index: IntProperty(default=0)
@@ -339,17 +386,29 @@ class HammerPPState(bpy.types.PropertyGroup):
 
 DEFAULT_AUTO_VISGROUPS = [
     ("World Geometry", True),
-    ("Brushes", True),
-    ("Displacements", True),
-    ("Func Detail", True),
-    ("Sky", True),
+    ("  Nodraw", True),
+    ("  Sky", True),
+    ("  Black", True),
+    ("  Water", True),
+    ("  Displacements", True),
+    ("  World Detail", True),
     ("Tool Brushes", True),
+    ("  Clip", True),
+    ("  Player Clip", True),
+    ("  NPC Clip", True),
+    ("  Triggers", True),
+    ("  Hint / Skip", True),
+    ("  Areaportals / Occluders", True),
+    ("  Invisible", True),
     ("Entities", True),
-    ("Point Entities", True),
-    ("Brush Entities", True),
-    ("Triggers", True),
-    ("Lights", True),
-    ("Props", True),
+    ("  Point Entities", True),
+    ("  Brush Entities", True),
+    ("  Lights", True),
+    ("  Props", True),
+    ("  Overlays & Decals", True),
+    ("  Sprites & Ropes", True),
+    ("  Soundscapes", True),
+    ("  AI Nodes", True),
 ]
 
 
