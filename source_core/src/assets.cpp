@@ -566,7 +566,6 @@ bool MdlModel::load_from_memory(const std::vector<uint8_t> &mdl_bytes,
   out.hull_max = {hull_max_f[0], hull_max_f[1], hull_max_f[2]};
 
   // Read cdmaterials (texture search directories) at studiohdr_t offset 212/216
-  std::vector<std::string> cd_dirs;
   int32_t num_cd = 0, cd_idx = 0;
   read_pod(d, n, 212, num_cd);
   read_pod(d, n, 216, cd_idx);
@@ -579,7 +578,7 @@ bool MdlModel::load_from_memory(const std::vector<uint8_t> &mdl_bytes,
         std::string dir_s(reinterpret_cast<const char *>(d + dir_off));
         dir_s = normalize_rel_path(dir_s);
         if (!dir_s.empty() && dir_s.back() != '/') dir_s.push_back('/');
-        cd_dirs.push_back(std::move(dir_s));
+        out.cd_dirs.push_back(std::move(dir_s));
       }
     }
   }
@@ -596,38 +595,64 @@ bool MdlModel::load_from_memory(const std::vector<uint8_t> &mdl_bytes,
       size_t abs_off = tex_off + static_cast<size_t>(name_off);
       if (abs_off < n) {
         std::string mat_name(reinterpret_cast<const char *>(d + abs_off));
-        if (!cd_dirs.empty() && mat_name.find('/') == std::string::npos &&
-            mat_name.find('\\') == std::string::npos) {
-          mat_name = cd_dirs[0] + mat_name;
-        }
         out.materials.push_back(std::move(mat_name));
       }
     }
   }
 
-  // Parse VVD (IDSV) vertices if provided
+  // Parse VVD (IDSV) vertices with full LOD 0 vertexFileFixup_t support
   if (vvd_bytes.size() >= 64 && std::memcmp(vvd_bytes.data(), "IDSV", 4) == 0) {
     const uint8_t *vd = vvd_bytes.data();
     size_t vn = vvd_bytes.size();
-    int32_t num_lod0 = 0, vert_off = 0;
+    int32_t num_lod0 = 0, num_fixups = 0, fixup_off = 0, vert_off = 0;
     read_pod(vd, vn, 16, num_lod0);
+    read_pod(vd, vn, 48, num_fixups);
+    read_pod(vd, vn, 52, fixup_off);
     read_pod(vd, vn, 56, vert_off);
-    if (num_lod0 > 0 && vert_off > 0 &&
-        static_cast<size_t>(vert_off) + static_cast<size_t>(num_lod0) * 48 <= vn) {
-      out.vertices.reserve(num_lod0);
+
+    auto read_vvd_vert = [&](int32_t src_idx, MdlVertex &mv) -> bool {
+      if (src_idx < 0 || vert_off <= 0) return false;
+      size_t o = static_cast<size_t>(vert_off) + static_cast<size_t>(src_idx) * 48;
+      if (o + 48 > vn) return false;
+      float pos[3], norm[3], uv[2];
+      read_pod(vd, vn, o + 16, pos);
+      read_pod(vd, vn, o + 28, norm);
+      read_pod(vd, vn, o + 40, uv);
+      mv = {{pos[0], pos[1], pos[2]}, {norm[0], norm[1], norm[2]}, {uv[0], uv[1]}};
+      return true;
+    };
+
+    if (num_fixups > 0 && fixup_off > 0 &&
+        static_cast<size_t>(fixup_off) + static_cast<size_t>(num_fixups) * 12 <= vn) {
+      if (num_lod0 > 0) out.vertices.reserve(static_cast<size_t>(num_lod0));
+      for (int32_t f = 0; f < num_fixups; ++f) {
+        size_t fo = static_cast<size_t>(fixup_off) + static_cast<size_t>(f) * 12;
+        int32_t f_lod = 0, f_src = 0, f_cnt = 0;
+        read_pod(vd, vn, fo + 0, f_lod);
+        read_pod(vd, vn, fo + 4, f_src);
+        read_pod(vd, vn, fo + 8, f_cnt);
+        if (f_lod >= 0 && f_cnt > 0) {
+          for (int32_t k = 0; k < f_cnt; ++k) {
+            MdlVertex mv{};
+            if (read_vvd_vert(f_src + k, mv)) {
+              out.vertices.push_back(mv);
+            }
+          }
+        }
+      }
+    } else if (num_lod0 > 0 && vert_off > 0 &&
+               static_cast<size_t>(vert_off) + static_cast<size_t>(num_lod0) * 48 <= vn) {
+      out.vertices.reserve(static_cast<size_t>(num_lod0));
       for (int32_t i = 0; i < num_lod0; ++i) {
-        size_t o = static_cast<size_t>(vert_off) + static_cast<size_t>(i) * 48;
-        // mstudiovertex_t: 16 bytes boneweights, 12 bytes pos, 12 bytes norm, 8 bytes uv
-        float pos[3], norm[3], uv[2];
-        read_pod(vd, vn, o + 16, pos);
-        read_pod(vd, vn, o + 28, norm);
-        read_pod(vd, vn, o + 40, uv);
-        out.vertices.push_back({{pos[0], pos[1], pos[2]}, {norm[0], norm[1], norm[2]}, {uv[0], uv[1]}});
+        MdlVertex mv{};
+        if (read_vvd_vert(i, mv)) {
+          out.vertices.push_back(mv);
+        }
       }
     }
   }
 
-  // Parse VTX (.dx90.vtx OptimizedModel v7) LOD 0 triangle indices
+  // Parse VTX (.dx90.vtx OptimizedModel v7) LOD 0 triangle indices (supports TRILIST + TRISTRIP + multi-material)
   if (vtx_bytes.size() >= 36 && !out.vertices.empty()) {
     const uint8_t *xd = vtx_bytes.data();
     size_t xn = vtx_bytes.size();
@@ -636,8 +661,12 @@ bool MdlModel::load_from_memory(const std::vector<uint8_t> &mdl_bytes,
     read_pod(xd, xn, 28, num_bp);
     read_pod(xd, xn, 32, bp_off);
 
-    // Collect per-mesh vertex offsets from MDL bodyparts -> models -> meshes
-    std::vector<std::vector<int32_t>> mdl_mesh_voff;
+    struct MdlMeshInfo {
+      int32_t base_voff = 0;
+      int32_t material_idx = 0;
+    };
+    // mdl_meshes[bp][model][mesh]
+    std::vector<std::vector<std::vector<MdlMeshInfo>>> mdl_meshes;
     int32_t mdl_num_bp = 0, mdl_bp_off = 0;
     read_pod(d, n, 232, mdl_num_bp);
     read_pod(d, n, 236, mdl_bp_off);
@@ -648,27 +677,34 @@ bool MdlModel::load_from_memory(const std::vector<uint8_t> &mdl_bytes,
       int32_t num_models = 0, model_idx = 0;
       read_pod(d, n, bo + 4, num_models);
       read_pod(d, n, bo + 12, model_idx);
-      std::vector<int32_t> bp_offsets;
+      std::vector<std::vector<MdlMeshInfo>> bp_models;
       for (int32_t m = 0; m < num_models; ++m) {
         size_t mo = bo + static_cast<size_t>(model_idx) + static_cast<size_t>(m) * 148;
         if (mo + 148 > n) break;
         int32_t num_meshes = 0, mesh_idx = 0;
         read_pod(d, n, mo + 72, num_meshes);
         read_pod(d, n, mo + 76, mesh_idx);
+        std::vector<MdlMeshInfo> model_meshes;
         for (int32_t ms = 0; ms < num_meshes; ++ms) {
           size_t mso = mo + static_cast<size_t>(mesh_idx) + static_cast<size_t>(ms) * 116;
           if (mso + 116 > n) break;
-          int32_t mv_num = 0, mv_off = 0;
+          int32_t mat_idx = 0, mv_num = 0, mv_off = 0;
+          read_pod(d, n, mso + 0, mat_idx);
           read_pod(d, n, mso + 16, mv_num);
           read_pod(d, n, mso + 20, mv_off);
-          bp_offsets.push_back(running_voff + mv_off);
+          model_meshes.push_back({running_voff + mv_off, mat_idx});
         }
         int32_t model_num_verts = 0;
         read_pod(d, n, mo + 80, model_num_verts);
         running_voff += model_num_verts;
+        bp_models.push_back(std::move(model_meshes));
       }
-      mdl_mesh_voff.push_back(std::move(bp_offsets));
+      mdl_meshes.push_back(std::move(bp_models));
     }
+
+    // MDL v49 (CS:GO / newer compilers) adds 8 bytes (numTopologyIndices + topologyOffset) to StripGroupHeader & StripHeader
+    const size_t sg_stride = (out.version >= 49) ? 33 : 25;
+    const size_t st_stride = (out.version >= 49) ? 35 : 27;
 
     if (vtx_ver == 7 && num_bp > 0 && bp_off > 0) {
       for (int32_t bp = 0; bp < num_bp; ++bp) {
@@ -677,8 +713,9 @@ bool MdlModel::load_from_memory(const std::vector<uint8_t> &mdl_bytes,
         int32_t num_models = 0, model_off = 0;
         read_pod(xd, xn, bo, num_models);
         read_pod(xd, xn, bo + 4, model_off);
-        size_t mesh_counter = 0;
-        for (int32_t m = 0; m < num_models; ++m) {
+        // Only emit default bodygroup submodel (m == 0) to match Hammer's default body=0 rendering
+        int32_t emit_models = std::min<int32_t>(num_models, 1);
+        for (int32_t m = 0; m < emit_models; ++m) {
           size_t mo = bo + static_cast<size_t>(model_off) + static_cast<size_t>(m) * 8;
           if (mo + 8 > xn) break;
           int32_t num_lods = 0, lod_off = 0;
@@ -692,25 +729,28 @@ bool MdlModel::load_from_memory(const std::vector<uint8_t> &mdl_bytes,
           read_pod(xd, xn, lo, num_meshes);
           read_pod(xd, xn, lo + 4, mesh_off);
           for (int32_t ms = 0; ms < num_meshes; ++ms) {
-            int32_t base_voff = 0;
-            if (bp < static_cast<int32_t>(mdl_mesh_voff.size()) &&
-                mesh_counter < mdl_mesh_voff[bp].size()) {
-              base_voff = mdl_mesh_voff[bp][mesh_counter];
+            MdlMeshInfo minfo{};
+            if (bp < static_cast<int32_t>(mdl_meshes.size()) &&
+                m < static_cast<int32_t>(mdl_meshes[bp].size()) &&
+                ms < static_cast<int32_t>(mdl_meshes[bp][m].size())) {
+              minfo = mdl_meshes[bp][m][ms];
             }
-            ++mesh_counter;
             size_t mso = lo + static_cast<size_t>(mesh_off) + static_cast<size_t>(ms) * 9;
             if (mso + 9 > xn) break;
             int32_t num_sg = 0, sg_off = 0;
             read_pod(xd, xn, mso, num_sg);
             read_pod(xd, xn, mso + 4, sg_off);
             for (int32_t sg = 0; sg < num_sg; ++sg) {
-              size_t sgo = mso + static_cast<size_t>(sg_off) + static_cast<size_t>(sg) * 25;
+              size_t sgo = mso + static_cast<size_t>(sg_off) + static_cast<size_t>(sg) * sg_stride;
               if (sgo + 25 > xn) break;
               int32_t sg_num_v = 0, sg_v_off = 0, sg_num_i = 0, sg_i_off = 0;
-              read_pod(xd, xn, sgo, sg_num_v);
+              int32_t sg_num_st = 0, sg_st_off = 0;
+              read_pod(xd, xn, sgo + 0, sg_num_v);
               read_pod(xd, xn, sgo + 4, sg_v_off);
               read_pod(xd, xn, sgo + 8, sg_num_i);
               read_pod(xd, xn, sgo + 12, sg_i_off);
+              read_pod(xd, xn, sgo + 16, sg_num_st);
+              read_pod(xd, xn, sgo + 20, sg_st_off);
               size_t v_base = sgo + static_cast<size_t>(sg_v_off);
               size_t i_base = sgo + static_cast<size_t>(sg_i_off);
               if (sg_num_v <= 0 || sg_num_i < 3) continue;
@@ -718,33 +758,75 @@ bool MdlModel::load_from_memory(const std::vector<uint8_t> &mdl_bytes,
                   i_base + static_cast<size_t>(sg_num_i) * 2 > xn) {
                 continue;
               }
-              for (int32_t k = 0; k + 2 < sg_num_i; k += 3) {
-                uint16_t tri[3];
-                read_pod(xd, xn, i_base + static_cast<size_t>(k) * 2, tri[0]);
-                read_pod(xd, xn, i_base + static_cast<size_t>(k + 1) * 2, tri[1]);
-                read_pod(xd, xn, i_base + static_cast<size_t>(k + 2) * 2, tri[2]);
-                bool ok = true;
-                uint32_t out_tri[3];
-                for (int t = 0; t < 3; ++t) {
-                  if (tri[t] >= static_cast<uint16_t>(sg_num_v)) {
-                    ok = false;
-                    break;
+
+              auto resolve_vert = [&](uint16_t local_idx, uint32_t &out_v) -> bool {
+                if (local_idx >= static_cast<uint16_t>(sg_num_v)) return false;
+                uint16_t orig_id = 0;
+                // Vertex_t: 3 bytes boneWeightIndex, 1 byte numBones, 2 bytes origMeshVertID (+4)
+                read_pod(xd, xn, v_base + static_cast<size_t>(local_idx) * 9 + 4, orig_id);
+                uint32_t fv = static_cast<uint32_t>(minfo.base_voff + orig_id);
+                if (fv >= out.vertices.size()) return false;
+                out_v = fv;
+                return true;
+              };
+
+              auto emit_tri = [&](uint16_t a, uint16_t b, uint16_t c) {
+                uint32_t va = 0, vb = 0, vc = 0;
+                if (!resolve_vert(a, va) || !resolve_vert(b, vb) || !resolve_vert(c, vc)) return;
+                if (va == vb || vb == vc || va == vc) return;
+                // Reverse winding CW -> CCW for OpenGL/Blender
+                out.indices.push_back(va);
+                out.indices.push_back(vc);
+                out.indices.push_back(vb);
+                out.face_materials.push_back(minfo.material_idx);
+              };
+
+              bool parsed_strips = false;
+              if (sg_num_st > 0 && sg_st_off > 0) {
+                size_t st_base = sgo + static_cast<size_t>(sg_st_off);
+                if (st_base + static_cast<size_t>(sg_num_st) * st_stride <= xn) {
+                  parsed_strips = true;
+                  for (int32_t st = 0; st < sg_num_st; ++st) {
+                    size_t sto = st_base + static_cast<size_t>(st) * st_stride;
+                    int32_t st_num_i = 0, st_i_off = 0;
+                    uint8_t st_flags = 0;
+                    read_pod(xd, xn, sto + 0, st_num_i);
+                    read_pod(xd, xn, sto + 4, st_i_off);
+                    read_pod(xd, xn, sto + 18, st_flags);
+                    if (st_num_i < 3 || st_i_off < 0 || st_i_off + st_num_i > sg_num_i) continue;
+                    if (st_flags & 0x02) {
+                      // STRIP_IS_TRISTRIP
+                      for (int32_t k = 0; k + 2 < st_num_i; ++k) {
+                        uint16_t t0 = 0, t1 = 0, t2 = 0;
+                        read_pod(xd, xn, i_base + static_cast<size_t>(st_i_off + k) * 2, t0);
+                        read_pod(xd, xn, i_base + static_cast<size_t>(st_i_off + k + 1) * 2, t1);
+                        read_pod(xd, xn, i_base + static_cast<size_t>(st_i_off + k + 2) * 2, t2);
+                        if ((k & 1) == 0) {
+                          emit_tri(t0, t1, t2);
+                        } else {
+                          emit_tri(t1, t0, t2);
+                        }
+                      }
+                    } else {
+                      // STRIP_IS_TRILIST (0x01)
+                      for (int32_t k = 0; k + 2 < st_num_i; k += 3) {
+                        uint16_t t0 = 0, t1 = 0, t2 = 0;
+                        read_pod(xd, xn, i_base + static_cast<size_t>(st_i_off + k) * 2, t0);
+                        read_pod(xd, xn, i_base + static_cast<size_t>(st_i_off + k + 1) * 2, t1);
+                        read_pod(xd, xn, i_base + static_cast<size_t>(st_i_off + k + 2) * 2, t2);
+                        emit_tri(t0, t1, t2);
+                      }
+                    }
                   }
-                  uint16_t orig_id = 0;
-                  // Vertex_t: 3 bytes boneWeightIndex, 1 byte numBones, 2 bytes origMeshVertID (at +4)
-                  read_pod(xd, xn, v_base + static_cast<size_t>(tri[t]) * 9 + 4, orig_id);
-                  uint32_t final_v = static_cast<uint32_t>(base_voff + orig_id);
-                  if (final_v >= out.vertices.size()) {
-                    ok = false;
-                    break;
-                  }
-                  out_tri[t] = final_v;
                 }
-                if (ok) {
-                  // Reverse winding CW -> CCW for OpenGL/Blender
-                  out.indices.push_back(out_tri[0]);
-                  out.indices.push_back(out_tri[2]);
-                  out.indices.push_back(out_tri[1]);
+              }
+              if (!parsed_strips) {
+                for (int32_t k = 0; k + 2 < sg_num_i; k += 3) {
+                  uint16_t t0 = 0, t1 = 0, t2 = 0;
+                  read_pod(xd, xn, i_base + static_cast<size_t>(k) * 2, t0);
+                  read_pod(xd, xn, i_base + static_cast<size_t>(k + 1) * 2, t1);
+                  read_pod(xd, xn, i_base + static_cast<size_t>(k + 2) * 2, t2);
+                  emit_tri(t0, t1, t2);
                 }
               }
             }
@@ -960,8 +1042,35 @@ bool AssetManager::load_mdl(const std::string &model_path, MdlModel &out) const 
   std::vector<uint8_t> mdl, vvd, vtx;
   if (!read_bytes(base + ".mdl", mdl)) return false;
   read_bytes(base + ".vvd", vvd);
-  read_bytes(base + ".dx90.vtx", vtx);
-  return MdlModel::load_from_memory(mdl, vvd, vtx, out);
+  if (!read_bytes(base + ".dx90.vtx", vtx)) {
+    if (!read_bytes(base + ".dx80.vtx", vtx)) {
+      read_bytes(base + ".sw.vtx", vtx);
+    }
+  }
+  if (!MdlModel::load_from_memory(mdl, vvd, vtx, out)) return false;
+
+  // Resolve each model material against ALL cd_dirs (preferring the first dir where .vmt exists)
+  std::vector<uint8_t> probe;
+  for (auto &mat_name : out.materials) {
+    std::string norm = normalize_rel_path(mat_name);
+    if (norm.find('/') != std::string::npos) {
+      mat_name = norm;
+      continue;
+    }
+    bool found = false;
+    for (const auto &dir : out.cd_dirs) {
+      std::string cand = dir + norm;
+      if (read_bytes("materials/" + cand + ".vmt", probe)) {
+        mat_name = cand;
+        found = true;
+        break;
+      }
+    }
+    if (!found && !out.cd_dirs.empty()) {
+      mat_name = out.cd_dirs[0] + norm;
+    }
+  }
+  return true;
 }
 
 bool AssetManager::load_pcf(const std::string &pcf_path, PcfFile &out) const {

@@ -266,7 +266,8 @@ PYBIND11_MODULE(_source_core, m) {
       .def_readonly("hull_max", &MdlModel::hull_max)
       .def_readonly("materials", &MdlModel::materials)
       .def_readonly("vertices", &MdlModel::vertices)
-      .def_readonly("indices", &MdlModel::indices);
+      .def_readonly("indices", &MdlModel::indices)
+      .def_readonly("face_materials", &MdlModel::face_materials);
 
   py::class_<AssetManager>(m, "AssetManager")
       .def(py::init<>())

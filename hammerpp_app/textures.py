@@ -415,24 +415,44 @@ def get_or_create_mdl_mesh(model_path: str):
         if mdl is None or len(mdl.vertices) == 0 or len(mdl.indices) < 3:
             return None
         verts = [(v.pos.x, v.pos.y, v.pos.z) for v in mdl.vertices]
+        norms = [(v.normal.x, v.normal.y, v.normal.z) for v in mdl.vertices]
+        # Single V-flip: Source V=0 is top, Blender V=1 is top (VTF rows are flipped on upload)
         uvs = [(v.uv.x, 1.0 - v.uv.y) for v in mdl.vertices]
         idx = mdl.indices
         faces = [(idx[i], idx[i + 1], idx[i + 2]) for i in range(0, len(idx) - 2, 3)]
         mesh = bpy.data.meshes.new(key)
         mesh.from_pydata(verts, [], faces)
 
-        # Assign real Source StudioModel UVs from .vvd (flip V to match vertically-flipped VTF images)
+        # Assign real Source StudioModel UVs from .vvd
         uv_layer = mesh.uv_layers.new(name="UVMap")
-        for poly in mesh.polygons:
-            for li in poly.loop_indices:
-                vi = mesh.loops[li].vertex_index
-                if vi < len(uvs):
-                    u, v = uvs[vi]
-                    uv_layer.data[li].uv = (u, 1.0 - v)
+        n_uvs = len(uvs)
+        uv_data = uv_layer.data
+        loops = mesh.loops
+        for li in range(len(loops)):
+            vi = loops[li].vertex_index
+            if vi < n_uvs:
+                uv_data[li].uv = uvs[vi]
 
+        # Assign ALL model materials and per-face material_index from mstudiomesh_t.material
         if mdl.materials:
-            mesh.materials.append(get_or_create_source_material(mdl.materials[0]))
+            for m_name in mdl.materials:
+                mesh.materials.append(get_or_create_source_material(m_name))
+            n_mats = len(mesh.materials)
+            f_mats = getattr(mdl, "face_materials", None)
+            if f_mats and len(f_mats) == len(mesh.polygons) and n_mats > 1:
+                clamped = [m if 0 <= m < n_mats else 0 for m in f_mats]
+                mesh.polygons.foreach_set("material_index", clamped)
+
+        # Apply smooth shading + authentic Source .vvd vertex normals
+        n_polys = len(mesh.polygons)
+        if n_polys > 0:
+            mesh.polygons.foreach_set("use_smooth", [True] * n_polys)
         mesh.update()
+        try:
+            if len(norms) == len(mesh.vertices):
+                mesh.normals_split_custom_set_from_vertices(norms)
+        except Exception:
+            pass
         return mesh
     except Exception:
         return None

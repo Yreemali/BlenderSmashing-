@@ -92,9 +92,11 @@ struct MdlModel {
   int version = 0;
   Vec3 hull_min{};
   Vec3 hull_max{};
+  std::vector<std::string> cd_dirs;
   std::vector<std::string> materials;
   std::vector<MdlVertex> vertices;
   std::vector<uint32_t> indices;
+  std::vector<int32_t> face_materials;
 
   static bool load_from_memory(const std::vector<uint8_t> &mdl_bytes,
                                const std::vector<uint8_t> &vvd_bytes,
