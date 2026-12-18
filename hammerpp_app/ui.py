@@ -57,6 +57,7 @@ class HAMMERPP_MT_map(bpy.types.Menu):
         layout.separator()
         layout.operator("hammerpp.load_pointfile", text="Load Pointfile (.lin)")
         layout.operator("hammerpp.smart_leak_finder", text="Auto-Seal / Smart Leak Finder...", icon="ZOOM_IN")
+        layout.operator("hammerpp.gap_finder_dialog", text="Find Gaps & Holes...", icon="MOD_EXPLODE")
         layout.operator("hammerpp.unload_pointfile", text="Unload Pointfile")
         layout.separator()
         layout.operator("hammerpp.map_properties", text="Map Properties (worldspawn)")
@@ -621,6 +622,55 @@ class HAMMERPP_PT_new_objects(bpy.types.Panel):
             layout.operator("hammerpp.simulate_physics", text="Run Physics Simulation")
 
 
+class HAMMERPP_PT_gap_finder(bpy.types.Panel):
+    bl_label = "Gap & Hole Finder:"
+    bl_idname = "HAMMERPP_PT_gap_finder"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_options = {"DEFAULT_CLOSED"}
+    bl_order = 5
+
+    @classmethod
+    def poll(cls, context):
+        return context.area is not None and context.area.height > 80 and context.area.width >= 140
+
+    def draw(self, context):
+        layout = self.layout
+        st = context.scene.hammerpp
+        from .tools import gap_finder as _gf
+
+        row = layout.row(align=True)
+        row.prop(st, "gap_max_hu", text="Max Gap (HU)")
+        row.prop(st, "gap_xray", text="X-Ray", toggle=True)
+
+        row2 = layout.row(align=True)
+        row2.prop(st, "gap_check_micro", text="Micro-Gaps")
+        row2.prop(st, "gap_check_void", text="Void Holes")
+        row2.prop(st, "gap_check_offgrid", text="Off-Grid")
+
+        row3 = layout.row(align=True)
+        row3.operator("hammerpp.scan_gaps", text="Scan Map", icon="VIEWZOOM")
+        row3.operator("hammerpp.gap_clear", text="Clear", icon="X")
+
+        gaps = _gf.get_gaps()
+        if gaps:
+            s = _gf.get_scan_stats()
+            aidx = _gf.get_active_index()
+            layout.label(
+                text=f"#{aidx + 1}/{len(gaps)}  (H:{s['void']} G:{s['micro']} O:{s['offgrid']})",
+                icon="ERROR",
+            )
+            nav = layout.row(align=True)
+            op_p = nav.operator("hammerpp.gap_focus", text="Prev", icon="TRIA_LEFT")
+            op_p.index = -1
+            op_p.step = -1
+            op_n = nav.operator("hammerpp.gap_focus", text="Next", icon="TRIA_RIGHT")
+            op_n.index = -1
+            op_n.step = 1
+            layout.operator("hammerpp.gap_auto_fix", text="Auto-Patch Active", icon="MOD_BUILD")
+            layout.operator("hammerpp.gap_finder_dialog", text="Open Gap List...", icon="PREFERENCES")
+
+
 # ==================== BOTTOM STATUS BAR ====================
 
 def draw_hammerpp_statusbar(self, context):
@@ -766,6 +816,7 @@ CLASSES = (
     HAMMERPP_PT_filter_control,
     HAMMERPP_PT_display_filters,
     HAMMERPP_PT_new_objects,
+    HAMMERPP_PT_gap_finder,
     HAMMERPP_OT_grid_smaller,
     HAMMERPP_OT_grid_larger,
     HAMMERPP_OT_set_tool,

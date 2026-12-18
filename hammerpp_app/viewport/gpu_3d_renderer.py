@@ -1017,6 +1017,11 @@ def _draw_hammerpp_3d_viewport():
                 ab.draw(sel_sh)
             gpu.state.depth_test_set("LESS_EQUAL")
 
+    # Gap & Void-Hole Finder Overlay (pre-baked VRAM batches — 0 per-frame allocations!)
+    from ..tools import gap_finder as _gf
+    if _gf.get_gaps():
+        _gf.draw_gaps_overlay(_get_shader_sel(), is_3d=True, xray=bool(getattr(st, "gap_xray", True)))
+
     gpu.state.depth_mask_set(True)
     gpu.state.blend_set("NONE")
     gpu.state.face_culling_set("NONE")

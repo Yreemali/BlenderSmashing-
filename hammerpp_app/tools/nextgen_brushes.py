@@ -330,7 +330,7 @@ class HAMMERPP_OT_smart_leak_finder(bpy.types.Operator):
             cy = round(leak_pt.y / g) * g
             cz = round(leak_pt.z / g) * g
             h = max(8.0, round((self.patch_size * 0.5) / g) * g)
-            solid = sc.BrushSolid.make_box(
+            solid = sc.BrushSolid.create_box(
                 sc.Vec3(cx - h, cy - h, cz - h),
                 sc.Vec3(cx + h, cy + h, cz + h),
                 "TOOLS/TOOLSNODRAW",

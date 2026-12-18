@@ -318,6 +318,22 @@ class HammerPPState(bpy.types.PropertyGroup):
         update=_on_display_filter_change,
     )
     show_pointfile: BoolProperty(name="Toggle Pointfile", default=True, update=_on_display_filter_change)
+    gap_max_hu: FloatProperty(
+        name="Max Gap (HU)",
+        description="Maximum hairline gap distance between structural brushes (Hammer Units)",
+        default=4.0,
+        min=0.25,
+        max=32.0,
+    )
+    gap_check_micro: BoolProperty(name="Check Micro-Gaps", default=True)
+    gap_check_void: BoolProperty(name="Check Void Holes", default=True)
+    gap_check_offgrid: BoolProperty(name="Check Off-Grid Vertices", default=True)
+    gap_xray: BoolProperty(
+        name="Gap X-Ray (Through Walls)",
+        description="Render gap and void-hole markers through walls so every crack is visible across the map",
+        default=True,
+        update=_on_display_filter_change,
+    )
     gpu_2d_batched: BoolProperty(
         name="GPU-Batched 2D Viewports",
         description="Render all 2D viewports via single persistent GPU VRAM VBOs instead of per-object CPU draws",

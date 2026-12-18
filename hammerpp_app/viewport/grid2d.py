@@ -416,6 +416,12 @@ def _draw_2d_and_3d_overlays_impl():
         shader.uniform_float("color", (1.0, 0.08, 0.08, 1.0))
         batch_for_shader(shader, "LINE_STRIP", {"pos": _POINTFILE_PTS}).draw(shader)
 
+    # 6. Gap & Void-Hole Finder Markers in 2D viewports (pre-baked VRAM batches!)
+    if role != "camera":
+        from ..tools import gap_finder as _gf
+        if _gf.get_gaps():
+            _gf.draw_gaps_overlay(shader, is_3d=False, xray=True)
+
     gpu.state.line_width_set(1.0)
     gpu.state.point_size_set(1.0)
     gpu.state.blend_set("NONE")
@@ -497,6 +503,21 @@ def _draw_viewport_corner_label():
                         blf.color(font_id, 1.0, 0.90, 0.25, 0.92)
                         blf.position(font_id, sx0, sy0 - 14.0, 0.0)
                         blf.draw(font_id, cls_lbl)
+
+    # Active Gap / Hole Finder callout label in 3D & 2D
+    from ..tools import gap_finder as _gf
+    gaps = _gf.get_gaps()
+    aidx = _gf.get_active_index()
+    if gaps and 0 <= aidx < len(gaps):
+        from bpy_extras import view3d_utils as _v3u
+        from mathutils import Vector as _Vec2
+        ag = gaps[aidx]
+        p2 = _v3u.location_3d_to_region_2d(region, r3d, _Vec2(ag["center"]))
+        if p2 is not None and 0 <= p2.x <= region.width and 0 <= p2.y <= region.height:
+            blf.size(font_id, 12)
+            blf.color(font_id, 0.15, 1.0, 1.0, 1.0)
+            blf.position(font_id, p2.x + 12.0, p2.y + 8.0, 0.0)
+            blf.draw(font_id, f"#{aidx + 1}/{len(gaps)} {ag['label']}")
 
 
 def register():

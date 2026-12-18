@@ -336,6 +336,7 @@ _PALETTE_ACTIONS = [
     ("Smart Prop Scatter Brush (Paint Props)", "OP", "hammerpp.prop_scatter_brush"),
     ("3D Displacement Sculpt Brush", "OP", "hammerpp.disp_sculpt_3d"),
     ("Auto-Seal / Smart Leak Finder", "OP", "hammerpp.smart_leak_finder"),
+    ("Find Gaps & Holes (Cracks / Void Leaks)", "OP", "hammerpp.gap_finder_dialog"),
     ("Run Map / Compile + Auto-Packer (F9)", "OP", "hammerpp.run_map"),
     ("Check for Problems (Alt+P)", "OP", "hammerpp.check_problems"),
     ("Face Edit Sheet (Shift+A)", "OP", "hammerpp.face_edit_sheet"),
