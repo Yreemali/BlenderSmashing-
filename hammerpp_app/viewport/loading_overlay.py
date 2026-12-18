@@ -53,10 +53,6 @@ def update_loading(percent: float, title: str = None, force: bool = False):
         bpy.context.window_manager.progress_update(int(_PROGRESS))
     except Exception:
         pass
-    try:
-        bpy.ops.wm.redraw_timer(type="DRAW_WIN_SWAP", iterations=1)
-    except Exception:
-        pass
 
 
 def end_loading():

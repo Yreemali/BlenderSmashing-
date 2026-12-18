@@ -12,6 +12,7 @@ except ImportError:
 class HAMMERPP_OT_open_vmf(bpy.types.Operator):
     bl_idname = "hammerpp.open_vmf"
     bl_label = "Open VMF"
+    bl_options = {"UNDO"}
     filepath: bpy.props.StringProperty(subtype="FILE_PATH")
 
     def invoke(self, context, event):
@@ -21,6 +22,10 @@ class HAMMERPP_OT_open_vmf(bpy.types.Operator):
     def execute(self, context):
         try:
             vmf_bridge.import_vmf_into_scene(context, self.filepath)
+            try:
+                bpy.ops.ed.undo_push(message=f"Open VMF: {self.filepath}")
+            except Exception:
+                pass
             self.report({"INFO"}, f"Loaded VMF: {self.filepath}")
             return {"FINISHED"}
         except Exception as exc:
@@ -132,7 +137,7 @@ class HAMMERPP_OT_move_to_world(bpy.types.Operator):
 class HAMMERPP_OT_object_properties(bpy.types.Operator):
     bl_idname = "hammerpp.object_properties"
     bl_label = "Object Properties (Alt+Enter)"
-    bl_options = {"REGISTER", "UNDO"}
+    bl_options = {"UNDO"}
 
     tab: bpy.props.EnumProperty(
         name="Tab",
