@@ -88,6 +88,8 @@ def _on_display_filter_change(self, context):
         lighting_preview.sync_tool_and_nodraw_materials(
             hide_nodraw=not st.show_nodraw_brushes,
             hide_tools=not st.show_toolbrushes or (st.viewport_3d_mode == "LIGHTING_PREVIEW" and st.preview_hide_toolbrushes),
+            hide_skybox=not st.show_skybox_brushes or (st.viewport_3d_mode == "LIGHTING_PREVIEW" and st.preview_hide_toolbrushes),
+            hide_water=not st.show_water,
         )
     except Exception:
         pass
@@ -229,6 +231,8 @@ class HammerPPState(bpy.types.PropertyGroup):
     collision_wireframe: BoolProperty(name="Collision Wireframe (CM)", default=False, update=_on_display_filter_change)
     show_detail_props: BoolProperty(name="Show Detail Props", default=True, update=_on_display_filter_change)
     show_nodraw_brushes: BoolProperty(name="Show Nodraw Brushes", default=True, update=_on_display_filter_change)
+    show_skybox_brushes: BoolProperty(name="Show Skybox Brushes", default=True, update=_on_display_filter_change)
+    show_water: BoolProperty(name="Show Water", default=True, update=_on_display_filter_change)
 
     # Hammer++ Exclusive Right-Side Toolbar Toggles
     show_particles: BoolProperty(name="Toggle Particles", default=True, update=_on_display_filter_change)

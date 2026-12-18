@@ -274,7 +274,7 @@ def get_or_create_editor_helper_mesh(classname: str):
             if m is not None:
                 mat = m
                 break
-            img, is_alpha, _ = _try_load_real_vtf_image(sp)
+            img, is_alpha, _, _ = _try_load_real_vtf_image(sp)
             if img is not None:
                 m = bpy.data.materials.new(mat_key)
                 m.use_nodes = True
@@ -474,47 +474,138 @@ def get_material_tex_size(mat):
     return 512, 512
 
 
-def _make_solid_tool_image(name: str, rgba):
-    """Zero-moiré solid flat-colored 4x4 GPU texture for Source toolbrushes (never tiles into noise at distance)."""
+_TOOL_FONT_5X5 = {
+    "A": ["01110", "10001", "11111", "10001", "10001"],
+    "B": ["11110", "10001", "11110", "10001", "11110"],
+    "C": ["01111", "10000", "10000", "10000", "01111"],
+    "D": ["11110", "10001", "10001", "10001", "11110"],
+    "E": ["11111", "10000", "11110", "10000", "11111"],
+    "F": ["11111", "10000", "11110", "10000", "10000"],
+    "G": ["01111", "10000", "10111", "10001", "01111"],
+    "H": ["10001", "10001", "11111", "10001", "10001"],
+    "I": ["11111", "00100", "00100", "00100", "11111"],
+    "K": ["10001", "10010", "11100", "10010", "10001"],
+    "L": ["10000", "10000", "10000", "10000", "11111"],
+    "M": ["10001", "11011", "10101", "10001", "10001"],
+    "N": ["10001", "11001", "10101", "10011", "10001"],
+    "O": ["01110", "10001", "10001", "10001", "01110"],
+    "P": ["11110", "10001", "11110", "10000", "10000"],
+    "R": ["11110", "10001", "11110", "10010", "10001"],
+    "S": ["01111", "10000", "01110", "00001", "11110"],
+    "T": ["11111", "00100", "00100", "00100", "00100"],
+    "U": ["10001", "10001", "10001", "10001", "01110"],
+    "V": ["10001", "10001", "10001", "01010", "00100"],
+    "W": ["10001", "10001", "10101", "11011", "10001"],
+    "X": ["10001", "01010", "00100", "01010", "10001"],
+    "Y": ["10001", "01010", "00100", "00100", "00100"],
+    "-": ["00000", "00000", "11111", "00000", "00000"],
+    " ": ["00000", "00000", "00000", "00000", "00000"],
+}
+
+
+def _make_labeled_tool_image(name: str, rgba, label: str):
+    """Crisp Hammer-style labeled toolbrush texture (128x128, zero moiré, readable label like NODRAW / SKYBOX / TRIGGER)."""
     img = bpy.data.images.get(name)
     if img is not None:
         return img
-    img = bpy.data.images.new(name=name, width=4, height=4, alpha=True)
+    size = 128
     r, g, b, a = rgba
-    img.pixels.foreach_set([r, g, b, a] * 16)
+    arr = np.empty((size, size, 4), dtype=np.float32)
+    arr[:, :, 0] = r
+    arr[:, :, 1] = g
+    arr[:, :, 2] = b
+    arr[:, :, 3] = a
+    bd = 3
+    arr[:bd, :, :3] *= 0.45
+    arr[-bd:, :, :3] *= 0.45
+    arr[:, :bd, :3] *= 0.45
+    arr[:, -bd:, :3] *= 0.45
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    ink = (
+        np.array([0.06, 0.06, 0.06, max(a, 0.92)], dtype=np.float32)
+        if lum > 0.45
+        else np.array([0.96, 0.96, 0.96, max(a, 0.92)], dtype=np.float32)
+    )
+    txt = label.upper()
+    scale = 2 if len(txt) <= 8 else 1
+    char_w = 6 * scale
+    total_w = len(txt) * char_w - scale
+    start_x = max(4, (size - total_w) // 2)
+    start_y = (size - 5 * scale) // 2
+    for ci, ch in enumerate(txt):
+        glyph = _TOOL_FONT_5X5.get(ch, _TOOL_FONT_5X5[" "])
+        gx = start_x + ci * char_w
+        for gy_i, row_bits in enumerate(glyph):
+            py = start_y + (4 - gy_i) * scale
+            for gx_i, bit in enumerate(row_bits):
+                if bit == "1":
+                    px = gx + gx_i * scale
+                    if 0 <= py and py + scale <= size and 0 <= px and px + scale <= size:
+                        arr[py : py + scale, px : px + scale] = ink
+    img = bpy.data.images.new(name=name, width=size, height=size, alpha=True)
+    img.pixels.foreach_set(arr.ravel())
+    img.pack()
+    return img
+
+
+def _make_water_image():
+    """Clean translucent Source Engine water surface texture (subtle blue-teal ripples, alpha=0.62)."""
+    name = "TEX_SOURCE_WATER"
+    img = bpy.data.images.get(name)
+    if img is not None:
+        return img
+    size = 128
+    y, x = np.mgrid[0:size, 0:size].astype(np.float32)
+    wave = (
+        np.sin(x * (2.0 * np.pi / 32.0) + np.sin(y * (2.0 * np.pi / 64.0)) * 1.4) * 0.5
+        + np.cos(y * (2.0 * np.pi / 24.0) - x * (2.0 * np.pi / 64.0)) * 0.5
+    ) * 0.08
+    arr = np.empty((size, size, 4), dtype=np.float32)
+    arr[:, :, 0] = np.clip(0.10 + wave, 0.04, 0.35)
+    arr[:, :, 1] = np.clip(0.32 + wave * 1.2, 0.16, 0.58)
+    arr[:, :, 2] = np.clip(0.46 + wave * 1.4, 0.28, 0.72)
+    arr[:, :, 3] = 0.62
+    img = bpy.data.images.new(name=name, width=size, height=size, alpha=True)
+    img.pixels.foreach_set(arr.ravel())
     img.pack()
     return img
 
 
 def _classify_simple_tool_material(key: str):
-    """Return (image_name, (r, g, b, a), is_translucent) for Source toolbrushes, or None for normal textures."""
+    """Return (image_name, (r, g, b, a), is_translucent, label) for Source toolbrushes, or None."""
     if not ("TOOLS/" in key or key.startswith("TOOLS\\")):
         return None
     if "NODRAW" in key:
-        return ("TEX_TOOL_NODRAW", (0.78, 0.66, 0.14, 1.0), False)
+        return ("TEX_TOOL_NODRAW", (0.86, 0.74, 0.14, 1.0), False, "NODRAW")
     if "SKYBOX" in key:
-        return ("TEX_TOOL_SKYBOX", (0.36, 0.64, 0.90, 1.0), False)
+        return ("TEX_TOOL_SKYBOX", (0.42, 0.70, 0.94, 1.0), False, "SKYBOX")
     if "TRIGGER" in key:
-        return ("TEX_TOOL_TRIGGER", (0.88, 0.44, 0.08, 0.45), True)
+        return ("TEX_TOOL_TRIGGER", (0.90, 0.46, 0.08, 0.42), True, "TRIGGER")
     if "PLAYERCLIP" in key:
-        return ("TEX_TOOL_PLAYERCLIP", (0.88, 0.24, 0.56, 0.42), True)
+        return ("TEX_TOOL_PLAYERCLIP", (0.90, 0.28, 0.60, 0.42), True, "P-CLIP")
     if "NPCCLIP" in key or "NPC_CLIP" in key:
-        return ("TEX_TOOL_NPCCLIP", (0.58, 0.22, 0.78, 0.42), True)
+        return ("TEX_TOOL_NPCCLIP", (0.58, 0.24, 0.80, 0.42), True, "NPC CLIP")
     if "CLIP" in key:
-        return ("TEX_TOOL_CLIP", (0.82, 0.18, 0.40, 0.42), True)
-    if "HINT" in key or "SKIP" in key:
-        return ("TEX_TOOL_HINT", (0.16, 0.72, 0.42, 0.38), True)
-    if "INVISIBLE" in key or "AREAPORTAL" in key or "OCCLUDER" in key:
-        return ("TEX_TOOL_INVIS", (0.20, 0.62, 0.80, 0.35), True)
+        return ("TEX_TOOL_CLIP", (0.84, 0.18, 0.40, 0.42), True, "CLIP")
+    if "HINT" in key:
+        return ("TEX_TOOL_HINT", (0.18, 0.72, 0.30, 0.40), True, "HINT")
+    if "SKIP" in key:
+        return ("TEX_TOOL_SKIP", (0.52, 0.72, 0.18, 0.40), True, "SKIP")
+    if "INVISIBLE" in key:
+        return ("TEX_TOOL_INVIS", (0.20, 0.72, 0.78, 0.38), True, "INVIS")
+    if "AREAPORTAL" in key:
+        return ("TEX_TOOL_PORTAL", (0.12, 0.78, 0.72, 0.45), True, "PORTAL")
+    if "OCCLUDER" in key:
+        return ("TEX_TOOL_OCCLUDER", (0.72, 0.36, 0.78, 0.42), True, "OCCLUDER")
     if "BLOCKLIGHT" in key or "BLOCKLOS" in key or "BLOCKBULLETS" in key:
-        return ("TEX_TOOL_BLOCK", (0.55, 0.34, 0.16, 0.55), True)
+        return ("TEX_TOOL_BLOCK", (0.42, 0.30, 0.20, 0.55), True, "BLOCK")
     if "BLACK" in key:
-        return ("TEX_TOOL_BLACK", (0.03, 0.03, 0.03, 1.0), False)
+        return ("TEX_TOOL_BLACK", (0.03, 0.03, 0.03, 1.0), False, "BLACK")
     if "WHITE" in key:
-        return ("TEX_TOOL_WHITE", (0.92, 0.92, 0.92, 1.0), False)
+        return ("TEX_TOOL_WHITE", (0.92, 0.92, 0.92, 1.0), False, "WHITE")
     if "FOG" in key:
-        return ("TEX_TOOL_FOG", (0.58, 0.66, 0.74, 0.40), True)
-    return ("TEX_TOOL_GENERIC", (0.28, 0.54, 0.58, 0.75), True)
+        return ("TEX_TOOL_FOG", (0.58, 0.66, 0.74, 0.40), True, "FOG")
+    return ("TEX_TOOL_GENERIC", (0.28, 0.54, 0.58, 0.65), True, "TOOL")
 
 
 def _make_dev_grid_image(name: str, bg_rgb, line_rgb, major_rgb, size=128):
@@ -587,15 +678,18 @@ def _try_load_real_vtf_image(mat_name: str):
     """Attempt to load real .vmt -> .vtf texture from mounted Source game dirs / VPKs / GMAs."""
     mgr = _get_asset_manager()
     if mgr is None:
-        return None, False, False
+        return None, False, False, False
     img_key = f"VTF_{mat_name.upper()}"
     existing = bpy.data.images.get(img_key)
     try:
         vmt = mgr.load_vmt(mat_name)
+        is_water = bool(vmt and (vmt.shader or "").lower().startswith("water"))
+        if is_water:
+            return _make_water_image(), True, True, True
         is_alpha = bool(vmt and (vmt.translucent or vmt.alphatest))
         is_nocull = bool(vmt and vmt.nocull)
         if existing is not None:
-            return existing, is_alpha, is_nocull
+            return existing, is_alpha, is_nocull, False
 
         candidates = []
         if vmt:
@@ -613,16 +707,16 @@ def _try_load_real_vtf_image(mat_name: str):
             if vtf is not None and vtf.width > 0 and vtf.height > 0:
                 break
         if vtf is None:
-            return None, is_alpha, is_nocull
+            return None, is_alpha, is_nocull, False
 
         w, h = int(vtf.width), int(vtf.height)
         raw = vtf.rgba_bytes()
         img = bpy.data.images.new(name=img_key, width=w, height=h, alpha=True)
         arr = np.frombuffer(raw, dtype=np.uint8).reshape((h, w, 4))[::-1].astype(np.float32) * (1.0 / 255.0)
         img.pixels.foreach_set(arr.ravel())
-        return img, is_alpha, is_nocull
+        return img, is_alpha, is_nocull, False
     except Exception:
-        return None, False, False
+        return None, False, False, False
 
 
 def get_or_create_source_material(mat_name: str):
@@ -641,17 +735,18 @@ def get_or_create_source_material(mat_name: str):
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     tex_node = nt.nodes.new("ShaderNodeTexImage")
 
-    # 1. Source tool/script brushes -> clean zero-moiré solid color (never tiles into billions of copies!)
+    is_water = False
+    # 1. Source tool/script brushes -> crisp labeled Hammer toolbrush texture
     tool_spec = _classify_simple_tool_material(key)
     if tool_spec is not None:
-        t_name, t_rgba, is_alpha = tool_spec
+        t_name, t_rgba, is_alpha, t_label = tool_spec
         is_nocull = is_alpha
-        img = _make_solid_tool_image(t_name, t_rgba)
+        img = _make_labeled_tool_image(t_name, t_rgba, t_label)
         mat["source_tex_w"] = 512
         mat["source_tex_h"] = 512
         mat.diffuse_color = t_rgba
     else:
-        img, is_alpha, is_nocull = _try_load_real_vtf_image(mat_name)
+        img, is_alpha, is_nocull, is_water = _try_load_real_vtf_image(mat_name)
         if img is None:
             mat["source_tex_w"] = 512
             mat["source_tex_h"] = 512
@@ -665,16 +760,24 @@ def get_or_create_source_material(mat_name: str):
         else:
             mat["source_tex_w"] = int(img.size[0]) if img.size[0] > 0 else 512
             mat["source_tex_h"] = int(img.size[1]) if img.size[1] > 0 else 512
-            mat.diffuse_color = (0.55, 0.57, 0.60, 1.0)
+            mat.diffuse_color = (0.14, 0.38, 0.52, 0.62) if is_water else (0.55, 0.57, 0.60, 1.0)
+
+    if is_water:
+        mat["source_is_water"] = True
+        bsdf.inputs["Roughness"].default_value = 0.14
+        bsdf.inputs["Specular IOR Level"].default_value = 0.65
+    else:
+        bsdf.inputs["Roughness"].default_value = 0.88
+        bsdf.inputs["Specular IOR Level"].default_value = 0.15
 
     tex_node.image = img
     tex_node.interpolation = "Linear"
-    bsdf.inputs["Roughness"].default_value = 0.88
-    bsdf.inputs["Specular IOR Level"].default_value = 0.15
 
     nt.links.new(tex_node.outputs["Color"], bsdf.inputs["Base Color"])
     if is_alpha:
         nt.links.new(tex_node.outputs["Alpha"], bsdf.inputs["Alpha"])
+        if hasattr(mat, "surface_render_method"):
+            mat.surface_render_method = "BLENDED" if (is_water or tool_spec is not None or "GLASS" in key) else "DITHERED"
     nt.links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
 
     mat.use_backface_culling = not (is_nocull or is_alpha)

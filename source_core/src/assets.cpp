@@ -836,6 +836,53 @@ bool MdlModel::load_from_memory(const std::vector<uint8_t> &mdl_bytes,
     }
   }
 
+  // Non-static animated MDLs (e.g. prop_door_rotating, prop_dynamic) store .vvd vertices in
+  // +Y-forward SMD space while hull_min/hull_max and entity angles are in +X-forward Source space.
+  // If STUDIOHDR_FLAGS_STATIC_PROP (0x10) is NOT set and a ±90° Z rotation aligns vertices to hull,
+  // rotate vertices & normals to match Source's hull/entity orientation.
+  int32_t hdr_flags = 0;
+  read_pod(d, n, 152, hdr_flags);
+  if ((hdr_flags & 0x00000010) == 0 && !out.vertices.empty()) {
+    double min_x = out.vertices[0].pos.x, max_x = min_x;
+    double min_y = out.vertices[0].pos.y, max_y = min_y;
+    for (const auto &v : out.vertices) {
+      if (v.pos.x < min_x) min_x = v.pos.x;
+      if (v.pos.x > max_x) max_x = v.pos.x;
+      if (v.pos.y < min_y) min_y = v.pos.y;
+      if (v.pos.y > max_y) max_y = v.pos.y;
+    }
+    double hx = out.hull_max.x - out.hull_min.x;
+    double hy = out.hull_max.y - out.hull_min.y;
+    double vx = max_x - min_x;
+    double vy = max_y - min_y;
+    if (hx > 1.0 && hy > 1.0 && std::abs(vx - vy) > 4.0) {
+      double err_raw = std::abs(vx - hx) + std::abs(vy - hy);
+      double err_rot = std::abs(vy - hx) + std::abs(vx - hy);
+      if (err_rot + 4.0 < err_raw) {
+        double err_p90 = std::abs(-max_y - out.hull_min.x) + std::abs(-min_y - out.hull_max.x) +
+                         std::abs(min_x - out.hull_min.y) + std::abs(max_x - out.hull_max.y);
+        double err_m90 = std::abs(min_y - out.hull_min.x) + std::abs(max_y - out.hull_max.x) +
+                         std::abs(-max_x - out.hull_min.y) + std::abs(-min_x - out.hull_max.y);
+        bool plus90 = (err_p90 <= err_m90);
+        for (auto &v : out.vertices) {
+          double ox = v.pos.x, oy = v.pos.y;
+          double nx = v.normal.x, ny = v.normal.y;
+          if (plus90) {
+            v.pos.x = -oy;
+            v.pos.y = ox;
+            v.normal.x = -ny;
+            v.normal.y = nx;
+          } else {
+            v.pos.x = oy;
+            v.pos.y = -ox;
+            v.normal.x = ny;
+            v.normal.y = -nx;
+          }
+        }
+      }
+    }
+  }
+
   return true;
 }
 

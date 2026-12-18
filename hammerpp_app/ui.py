@@ -491,6 +491,26 @@ class HAMMERPP_PT_filter_control(bpy.types.Panel):
         row.operator("hammerpp.visgroup_purge", text="Purge")
 
 
+class HAMMERPP_PT_display_filters(bpy.types.Panel):
+    bl_label = "Toolbrushes & Display:"
+    bl_idname = "HAMMERPP_PT_display_filters"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_context = "object"
+    bl_order = 3
+
+    def draw(self, context):
+        layout = self.layout
+        st = context.scene.hammerpp
+        col = layout.column(align=True)
+        col.prop(st, "show_nodraw_brushes", text="Show NODRAW")
+        col.prop(st, "show_toolbrushes", text="Show Toolbrushes (Trigger/Clip/Hint)")
+        col.prop(st, "show_skybox_brushes", text="Show Skybox Brushes")
+        col.prop(st, "show_water", text="Show Water")
+        col.prop(st, "show_helpers", text="Show Helpers & Sprites")
+        col.prop(st, "disp_draw_3d", text="Show Displacements")
+
+
 class HAMMERPP_PT_new_objects(bpy.types.Panel):
     bl_label = "New Objects:"
     bl_idname = "HAMMERPP_PT_new_objects"
@@ -651,6 +671,7 @@ CLASSES = (
     HAMMERPP_PT_select_group,
     HAMMERPP_PT_texture_group,
     HAMMERPP_PT_filter_control,
+    HAMMERPP_PT_display_filters,
     HAMMERPP_PT_new_objects,
     HAMMERPP_OT_grid_smaller,
     HAMMERPP_OT_grid_larger,

@@ -350,13 +350,29 @@ def sync_world_sky_and_fog(scene, ambient_rgb, ambient_strength, sun_rgb):
         nt.links.new(vol.outputs["Volume"], out.inputs["Volume"])
 
 
-def sync_tool_and_nodraw_materials(hide_nodraw: bool, hide_tools: bool):
-    """Independently toggle TOOLS/TOOLSNODRAW and other TOOLS/* materials transparent vs visible."""
+def sync_tool_and_nodraw_materials(
+    hide_nodraw: bool,
+    hide_tools: bool,
+    hide_skybox: bool = False,
+    hide_water: bool = False,
+):
+    """Independently toggle NODRAW, SKYBOX, WATER, and other TOOLS/* materials transparent vs visible."""
     for mat in bpy.data.materials:
-        if not is_tool_material_name(mat.name) or not mat.use_nodes or mat.node_tree is None:
+        if not mat.use_nodes or mat.node_tree is None:
             continue
-        is_nd = "NODRAW" in mat.name.upper()
-        should_hide = hide_nodraw if is_nd else hide_tools
+        is_water = bool(mat.get("source_is_water", False))
+        is_tool = is_tool_material_name(mat.name)
+        if not is_tool and not is_water:
+            continue
+        u = mat.name.upper()
+        if is_water:
+            should_hide = hide_water
+        elif "NODRAW" in u:
+            should_hide = hide_nodraw
+        elif "SKYBOX" in u:
+            should_hide = hide_skybox or hide_tools
+        else:
+            should_hide = hide_tools
         nt = mat.node_tree
         out_node = None
         bsdf_node = None
@@ -390,7 +406,12 @@ def sync_tool_and_nodraw_materials(hide_nodraw: bool, hide_tools: bool):
 
 def set_tool_materials_preview_mode(hide_tools: bool):
     """Make TOOLS/TOOLSSKYBOX, TOOLSNODRAW, TOOLSTRIGGER, TOOLSCLIP invisible & shadowless in Lighting Preview."""
-    sync_tool_and_nodraw_materials(hide_nodraw=hide_tools, hide_tools=hide_tools)
+    sync_tool_and_nodraw_materials(
+        hide_nodraw=hide_tools,
+        hide_tools=hide_tools,
+        hide_skybox=hide_tools,
+        hide_water=False,
+    )
 
 
 def apply_3d_viewport_mode(context, mode: str = None):
@@ -460,20 +481,20 @@ def apply_3d_viewport_mode(context, mode: str = None):
             space.shading.light = "FLAT"
             space.shading.color_type = "TEXTURE"
             space.shading.show_backface_culling = True
-        elif mode == "SHADED":
-            space.shading.type = "SOLID"
-            space.shading.light = "STUDIO"
-            space.shading.color_type = "TEXTURE"
-            space.shading.show_backface_culling = True
-        elif mode == "SHADED_ALPHA":
+        elif mode in ("SHADED", "SHADED_ALPHA"):
+            # Authentic Hammer++ 3D Textured Shaded with real GPU alpha (glass, fences, grates, water, foliage, toolbrushes)
             space.shading.type = "MATERIAL"
             if hasattr(space.shading, "use_scene_lights"):
                 space.shading.use_scene_lights = False
             if hasattr(space.shading, "use_scene_world"):
                 space.shading.use_scene_world = False
+            if hasattr(space.shading, "studiolight_intensity"):
+                space.shading.studiolight_intensity = 1.05
             sync_tool_and_nodraw_materials(
                 hide_nodraw=not st.show_nodraw_brushes,
                 hide_tools=not st.show_toolbrushes,
+                hide_skybox=not getattr(st, "show_skybox_brushes", True),
+                hide_water=not getattr(st, "show_water", True),
             )
         elif mode == "LIGHTING_PREVIEW":
             space.shading.type = "RENDERED"
