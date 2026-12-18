@@ -257,6 +257,51 @@ def _create_point_entity_object(ent_blk, collection):
                 obj.rotation_euler = (roll, pitch, yaw)
             except Exception:
                 pass
+    elif cls == "info_overlay":
+        # Authentic Hammer info_overlay: render as a flat textured decal quad on the surface (NEVER a blue cube!)
+        def _pvec(k, default=(0.0, 0.0, 0.0)):
+            ps = (kv.get(k, "") or "").split()
+            if len(ps) >= 3:
+                try:
+                    return Vector((float(ps[0]), float(ps[1]), float(ps[2])))
+                except Exception:
+                    pass
+            return Vector(default)
+
+        b_orig = _pvec("BasisOrigin", parts)
+        b_u = _pvec("BasisU", (1.0, 0.0, 0.0))
+        b_v = _pvec("BasisV", (0.0, 1.0, 0.0))
+        b_n = _pvec("BasisNormal", (0.0, 0.0, 1.0))
+        if b_n.length > 1e-4:
+            b_n.normalize()
+        uv_pts = [_pvec(f"uv{i}", (0.0, 0.0, 0.0)) for i in range(4)]
+        has_quad = any(p.length > 0.1 for p in uv_pts)
+        if has_quad:
+            origin_v = Vector(parts)
+            q_verts = []
+            for p in uv_pts:
+                world_p = b_orig + b_u * p.x + b_v * p.y + b_n * (p.z + 0.45)
+                q_verts.append(tuple(world_p - origin_v))
+            omesh = bpy.data.meshes.new(f"overlay_{ent_id}")
+            omesh.from_pydata(q_verts, [], [(0, 1, 2, 3)])
+            su = float(kv.get("StartU", "0") or "0")
+            eu = float(kv.get("EndU", "1") or "1")
+            sv = float(kv.get("StartV", "0") or "0")
+            ev = float(kv.get("EndV", "1") or "1")
+            uv_layer = omesh.uv_layers.new(name="UVMap")
+            q_uvs = ((su, 1.0 - sv), (su, 1.0 - ev), (eu, 1.0 - ev), (eu, 1.0 - sv))
+            for i, li in enumerate(omesh.polygons[0].loop_indices):
+                uv_layer.data[li].uv = q_uvs[i % 4]
+            omat_name = kv.get("material", "")
+            if omat_name:
+                omesh.materials.append(_ensure_material(omat_name))
+            omesh.update()
+            obj = bpy.data.objects.new(f"{cls}_{ent_id}", omesh)
+            obj.color = (0.35, 0.85, 0.45, 1.0)
+        else:
+            obj = bpy.data.objects.new(f"{cls}_{ent_id}", None)
+            obj.empty_display_type = "PLAIN_AXES"
+            obj.empty_display_size = 4.0
     elif cls.startswith("info_node"):
         # Keep AI navigation nodes lightweight (hundreds per RP map) — drawn in 1 GPU POINTS batch
         obj = bpy.data.objects.new(f"{cls}_{ent_id}", None)

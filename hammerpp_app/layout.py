@@ -34,13 +34,21 @@ def _configure_view3d_area(win, area, role: str):
 
         r3d = space.region_3d
         if role == "3D":
-            # Fast Hammer++ "3D Textured Shaded" (Workbench GPU, instant 60+ FPS)
+            # Authentic Hammer++ "3D Textured Shaded": pure black sky, crisp matte Source shading (zero Blender plastic sheen)
             space.shading.type = "SOLID"
             space.shading.light = "STUDIO"
             space.shading.color_type = "TEXTURE"
             space.shading.show_backface_culling = True
+            if hasattr(space.shading, "show_specular_highlight"):
+                space.shading.show_specular_highlight = False
+            if hasattr(space.shading, "show_cavity"):
+                space.shading.show_cavity = False
+            if hasattr(space.shading, "show_shadows"):
+                space.shading.show_shadows = False
+            if hasattr(space.shading, "show_object_outline"):
+                space.shading.show_object_outline = False
             space.shading.background_type = "VIEWPORT"
-            space.shading.background_color = (0.28, 0.36, 0.46)
+            space.shading.background_color = (0.0, 0.0, 0.0)
             # Pre-configure fast neutral World + EEVEE Next so switching to Real Alpha / Lighting Preview has zero magenta
             scn = bpy.context.scene
             if scn is not None:

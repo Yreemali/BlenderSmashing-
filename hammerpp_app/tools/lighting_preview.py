@@ -488,11 +488,21 @@ def apply_3d_viewport_mode(context, mode: str = None):
             space.shading.color_type = "TEXTURE"
             space.shading.show_backface_culling = True
         elif mode == "SHADED":
-            # Fast Hammer++ 3D Shaded Textured Polygons (Workbench GPU, instant 60+ FPS on huge maps)
+            # Authentic Hammer++ 3D Shaded Textured Polygons (crisp matte shading, pure black sky, zero Blender sheen)
             space.shading.type = "SOLID"
             space.shading.light = "STUDIO"
             space.shading.color_type = "TEXTURE"
             space.shading.show_backface_culling = True
+            if hasattr(space.shading, "show_specular_highlight"):
+                space.shading.show_specular_highlight = False
+            if hasattr(space.shading, "show_cavity"):
+                space.shading.show_cavity = False
+            if hasattr(space.shading, "show_shadows"):
+                space.shading.show_shadows = False
+            if hasattr(space.shading, "show_object_outline"):
+                space.shading.show_object_outline = False
+            space.shading.background_type = "VIEWPORT"
+            space.shading.background_color = (0.0, 0.0, 0.0)
         elif mode == "SHADED_ALPHA":
             # Real GPU alpha mode (glass, fences, grates, water, foliage, toolbrushes)
             # Use a clean neutral scene World (never missing forest.exr -> zero magenta!) + disable heavy EEVEE passes
