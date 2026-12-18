@@ -690,8 +690,8 @@ bool MdlModel::load_from_memory(const std::vector<uint8_t> &mdl_bytes,
           if (mso + 116 > n) break;
           int32_t mat_idx = 0, mv_num = 0, mv_off = 0;
           read_pod(d, n, mso + 0, mat_idx);
-          read_pod(d, n, mso + 16, mv_num);
-          read_pod(d, n, mso + 20, mv_off);
+          read_pod(d, n, mso + 8, mv_num);
+          read_pod(d, n, mso + 12, mv_off);
           model_meshes.push_back({running_voff + mv_off, mat_idx});
         }
         int32_t model_num_verts = 0;
