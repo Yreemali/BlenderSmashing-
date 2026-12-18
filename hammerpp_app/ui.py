@@ -544,8 +544,13 @@ class HAMMERPP_PT_filter_control(bpy.types.Panel):
 
         row = layout.row(align=True)
         row.operator("hammerpp.quickhide_unhide_all", text="Show")
+        row.operator("hammerpp.visgroup_edit_dialog", text="Edit")
         row.operator("hammerpp.visgroup_mark", text="Mark")
         row.operator("hammerpp.visgroup_purge", text="Purge")
+        op_up = row.operator("hammerpp.visgroup_reorder", text="", icon="TRIA_UP")
+        op_up.direction = -1
+        op_dn = row.operator("hammerpp.visgroup_reorder", text="", icon="TRIA_DOWN")
+        op_dn.direction = 1
 
 
 class HAMMERPP_PT_display_filters(bpy.types.Panel):

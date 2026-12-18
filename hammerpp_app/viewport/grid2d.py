@@ -441,20 +441,61 @@ def _draw_viewport_corner_label():
         blf.position(font_id, 10, 12, 0)
         blf.draw(font_id, dims)
 
-    # Authentic Hammer++ yellow classname label next to selected object in 2D orthographic viewports
+    # Authentic Hammer++ 2D selection dimension labels (width / height along bbox edges) + classname!
     if r3d.view_perspective != "PERSP":
         from bpy_extras import view3d_utils
         from mathutils import Vector as _Vec
         sel = [o for o in ctx.view_layer.objects if o.select_get()]
-        if len(sel) == 1:
-            obj = sel[0]
-            cls_lbl = obj.get("source_classname", "") or obj.name
-            sp = view3d_utils.location_3d_to_region_2d(region, r3d, obj.matrix_world.translation)
-            if sp is not None and 0 <= sp.x <= region.width and 0 <= sp.y <= region.height:
-                blf.size(font_id, 11)
-                blf.color(font_id, 1.0, 0.92, 0.25, 0.95)
-                blf.position(font_id, sp.x + 8.0, sp.y - 14.0, 0.0)
-                blf.draw(font_id, cls_lbl)
+        if sel:
+            mn = [1e18, 1e18, 1e18]
+            mx = [-1e18, -1e18, -1e18]
+            for obj in sel[:64]:
+                if obj.type == "MESH" and obj.data is not None:
+                    for corner in obj.bound_box:
+                        wc = obj.matrix_world @ _Vec(corner)
+                        for ax in range(3):
+                            if wc[ax] < mn[ax]: mn[ax] = wc[ax]
+                            if wc[ax] > mx[ax]: mx[ax] = wc[ax]
+                else:
+                    loc = obj.matrix_world.translation
+                    for ax in range(3):
+                        if loc[ax] - 8 < mn[ax]: mn[ax] = loc[ax] - 8
+                        if loc[ax] + 8 > mx[ax]: mx[ax] = loc[ax] + 8
+
+            if mn[0] < mx[0]:
+                # Determine horizontal & vertical axes for this 2D view
+                if label.startswith("top"):
+                    h_ax, v_ax = 0, 1
+                elif label.startswith("front"):
+                    h_ax, v_ax = 0, 2
+                else:
+                    h_ax, v_ax = 1, 2
+                w_hu = int(round(mx[h_ax] - mn[h_ax]))
+                h_hu = int(round(mx[v_ax] - mn[v_ax]))
+
+                p_min = view3d_utils.location_3d_to_region_2d(region, r3d, _Vec(mn))
+                p_max = view3d_utils.location_3d_to_region_2d(region, r3d, _Vec(mx))
+                if p_min is not None and p_max is not None:
+                    sx0, sx1 = min(p_min.x, p_max.x), max(p_min.x, p_max.x)
+                    sy0, sy1 = min(p_min.y, p_max.y), max(p_min.y, p_max.y)
+                    blf.size(font_id, 11)
+                    blf.color(font_id, 1.0, 0.96, 0.35, 0.98)
+                    # Width label centered above top edge
+                    w_txt = str(w_hu)
+                    tw, _ = blf.dimensions(font_id, w_txt)
+                    blf.position(font_id, (sx0 + sx1 - tw) * 0.5, sy1 + 6.0, 0.0)
+                    blf.draw(font_id, w_txt)
+                    # Height label centered to the right of right edge
+                    h_txt = str(h_hu)
+                    _, th = blf.dimensions(font_id, h_txt)
+                    blf.position(font_id, sx1 + 6.0, (sy0 + sy1 - th) * 0.5, 0.0)
+                    blf.draw(font_id, h_txt)
+                    # Classname label below bottom-left corner
+                    if len(sel) == 1:
+                        cls_lbl = sel[0].get("source_classname", "") or sel[0].name
+                        blf.color(font_id, 1.0, 0.90, 0.25, 0.92)
+                        blf.position(font_id, sx0, sy0 - 14.0, 0.0)
+                        blf.draw(font_id, cls_lbl)
 
 
 def register():

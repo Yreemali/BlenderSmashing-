@@ -1064,6 +1064,109 @@ class HAMMERPP_OT_safe_redo(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class HAMMERPP_OT_visgroup_edit_dialog(bpy.types.Operator):
+    """Full Hammer++ User VisGroups Manager (New Group, Nested Parent, Assign Selection, Remove Group)."""
+    bl_idname = "hammerpp.visgroup_edit_dialog"
+    bl_label = "Edit User VisGroups"
+    bl_description = "Create, nest, remove User VisGroups and assign/unassign selected objects"
+    bl_options = {"UNDO"}
+
+    action: bpy.props.EnumProperty(
+        name="Action",
+        items=[
+            ("CREATE", "Create New Group (and assign selected)", ""),
+            ("ASSIGN", "Assign Selected to Existing Group", ""),
+            ("REMOVE_SEL", "Remove Selected from User VisGroups", ""),
+            ("DELETE", "Delete User VisGroup", ""),
+        ],
+        default="CREATE",
+    )
+    group_name: bpy.props.StringProperty(name="Group Name", default="New VisGroup")
+    parent_name: bpy.props.StringProperty(name="Parent Group (optional)", default="")
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, width=400)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(self, "action", text="Action")
+        if self.action in ("CREATE", "ASSIGN", "DELETE"):
+            layout.prop(self, "group_name", text="Group Name")
+        if self.action == "CREATE":
+            layout.prop(self, "parent_name", text="Parent Group")
+        user_vgs = [v for v in context.scene.hammerpp.visgroups if not v.is_auto]
+        if user_vgs:
+            box = layout.box()
+            col = box.column(align=True)
+            col.label(text="Existing User VisGroups:")
+            for v in user_vgs[:12]:
+                pstr = f"  (in {v.parent_group})" if v.parent_group else ""
+                col.label(text=f"• {v.name} [ID {v.visgroup_id}]{pstr}")
+
+    def execute(self, context):
+        st = context.scene.hammerpp
+        sel = [o for o in context.view_layer.objects if o.select_get()]
+        name = self.group_name.strip()
+
+        if self.action == "CREATE":
+            if not name:
+                self.report({"WARNING"}, "Group name cannot be empty")
+                return {"CANCELLED"}
+            max_id = max([v.visgroup_id for v in st.visgroups if not v.is_auto] or [0])
+            item = st.visgroups.add()
+            item.name = name
+            item.visgroup_id = max_id + 1
+            item.visible = True
+            item.is_auto = False
+            item.parent_group = self.parent_name.strip()
+            item.expanded = True
+            for o in sel:
+                o["source_visgroup_id"] = item.visgroup_id
+            st.visgroup_tab = "USER"
+            self.report({"INFO"}, f"Created User VisGroup '{name}' (ID {item.visgroup_id}, {len(sel)} obj assigned)")
+        elif self.action == "ASSIGN":
+            target = next((v for v in st.visgroups if not v.is_auto and v.name.lower() == name.lower()), None)
+            if target is None:
+                self.report({"WARNING"}, f"User VisGroup '{name}' not found")
+                return {"CANCELLED"}
+            for o in sel:
+                o["source_visgroup_id"] = target.visgroup_id
+            self.report({"INFO"}, f"Assigned {len(sel)} object(s) to '{target.name}'")
+        elif self.action == "REMOVE_SEL":
+            for o in sel:
+                if "source_visgroup_id" in o:
+                    del o["source_visgroup_id"]
+            self.report({"INFO"}, f"Removed {len(sel)} object(s) from User VisGroups")
+        elif self.action == "DELETE":
+            removed = 0
+            for idx in range(len(st.visgroups) - 1, -1, -1):
+                v = st.visgroups[idx]
+                if not v.is_auto and v.name.lower() == name.lower():
+                    st.visgroups.remove(idx)
+                    removed += 1
+            self.report({"INFO"}, f"Deleted {removed} User VisGroup(s) named '{name}'")
+        return {"FINISHED"}
+
+
+class HAMMERPP_OT_visgroup_reorder(bpy.types.Operator):
+    """Move a User VisGroup up or down in the list (↑ / ↓ arrows like Hammer++)."""
+    bl_idname = "hammerpp.visgroup_reorder"
+    bl_label = "Reorder User VisGroup"
+
+    direction: bpy.props.IntProperty(default=-1)
+
+    def execute(self, context):
+        st = context.scene.hammerpp
+        user_indices = [i for i, v in enumerate(st.visgroups) if not v.is_auto]
+        if len(user_indices) < 2:
+            return {"FINISHED"}
+        idx = user_indices[0] if self.direction > 0 else user_indices[-1]
+        tgt = idx + self.direction
+        if 0 <= tgt < len(st.visgroups) and not st.visgroups[tgt].is_auto:
+            st.visgroups.move(idx, tgt)
+        return {"FINISHED"}
+
+
 class HAMMERPP_OT_noop(bpy.types.Operator):
     """Absorb Blender-only shortcuts (Tab, G, R, N, T) so they never leak into Hammer++."""
     bl_idname = "hammerpp.noop"
@@ -1097,6 +1200,8 @@ CLASSES = (
     HAMMERPP_OT_create_prefab,
     HAMMERPP_OT_safe_undo,
     HAMMERPP_OT_safe_redo,
+    HAMMERPP_OT_visgroup_edit_dialog,
+    HAMMERPP_OT_visgroup_reorder,
     HAMMERPP_OT_noop,
 )
 
