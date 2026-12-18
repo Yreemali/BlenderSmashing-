@@ -363,7 +363,7 @@ def _create_point_entity_object(ent_blk, collection):
     obj["source_classname"] = cls
     obj["source_kv_json"] = json.dumps(kv)
     obj["source_connections_json"] = json.dumps(conns)
-    for ch in ent_block.children:
+    for ch in ent_blk.children:
         if ch.name == "editor":
             vgid = ch.get_property("visgroupid")
             if vgid:
