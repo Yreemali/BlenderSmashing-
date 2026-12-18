@@ -773,7 +773,15 @@ def get_or_create_source_material(mat_name: str):
         transp_node = nt.nodes.new("ShaderNodeBsdfTransparent")
         mix_node = nt.nodes.new("ShaderNodeMixShader")
         mix_node.name = "HAMMERPP_MAIN_SHADER"
-        nt.links.new(tex_node.outputs["Alpha"], mix_node.inputs["Fac"])
+        if "GLASS" in key:
+            # Source glass textures have ~0.62 alpha meant for envmap tinting; scale to ~0.32 so windows are clearly see-through
+            mul_node = nt.nodes.new("ShaderNodeMath")
+            mul_node.operation = "MULTIPLY"
+            mul_node.inputs[1].default_value = 0.45
+            nt.links.new(tex_node.outputs["Alpha"], mul_node.inputs[0])
+            nt.links.new(mul_node.outputs["Value"], mix_node.inputs["Fac"])
+        else:
+            nt.links.new(tex_node.outputs["Alpha"], mix_node.inputs["Fac"])
         nt.links.new(transp_node.outputs["BSDF"], mix_node.inputs[1])
         nt.links.new(diff_node.outputs["BSDF"], mix_node.inputs[2])
         nt.links.new(mix_node.outputs["Shader"], out_node.inputs["Surface"])

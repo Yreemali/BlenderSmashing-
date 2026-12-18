@@ -26,9 +26,23 @@ def _build_brush_object(solid, name: str, collection, parent_classname="worldspa
     mat_index_map = {}
     sides_meta = []
 
+    is_glass_surf = (parent_classname or "").lower() == "func_breakable_surf"
     for side in solid.sides:
         pts = side.winding.pts
         if len(pts) < 3:
+            continue
+        sides_meta.append({
+            "id": side.id,
+            "pts": [[p.x, p.y, p.z] for p in side.plane.pts],
+            "material": side.material,
+            "uaxis": side.uv.uaxis.format(),
+            "vaxis": side.uv.vaxis.format(),
+            "rotation": side.uv.rotation,
+            "lightmapscale": side.uv.lightmap_scale,
+            "smoothing_groups": side.uv.smoothing_groups,
+        })
+        # On func_breakable_surf, skip visual NODRAW back/edge faces (VMF round-trip preserved in sides_meta)
+        if is_glass_surf and "NODRAW" in (side.material or "").upper():
             continue
         mat = _ensure_material(side.material)
         if mat.name not in mat_index_map:
@@ -46,17 +60,6 @@ def _build_brush_object(solid, name: str, collection, parent_classname="worldspa
                 loop[uv_layer].uv = (uv.x, 1.0 - uv.y)
         except ValueError:
             pass
-
-        sides_meta.append({
-            "id": side.id,
-            "pts": [[p.x, p.y, p.z] for p in side.plane.pts],
-            "material": side.material,
-            "uaxis": side.uv.uaxis.format(),
-            "vaxis": side.uv.vaxis.format(),
-            "rotation": side.uv.rotation,
-            "lightmapscale": side.uv.lightmap_scale,
-            "smoothing_groups": side.uv.smoothing_groups,
-        })
 
     bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=0.01)
     bm.to_mesh(mesh)
@@ -93,11 +96,25 @@ def _build_merged_brushes_object(solids, name: str, collection, parent_classname
     uvs_flat = []
     chunk_solids_meta = []
 
+    is_glass_surf = (parent_classname or "").lower() == "func_breakable_surf"
     for solid in solids:
         sides_meta = []
         for side in solid.sides:
             pts = side.winding.pts
             if len(pts) < 3:
+                continue
+            sides_meta.append({
+                "id": side.id,
+                "pts": [[p.x, p.y, p.z] for p in side.plane.pts],
+                "material": side.material,
+                "uaxis": side.uv.uaxis.format(),
+                "vaxis": side.uv.vaxis.format(),
+                "rotation": side.uv.rotation,
+                "lightmapscale": side.uv.lightmap_scale,
+                "smoothing_groups": side.uv.smoothing_groups,
+            })
+            # On func_breakable_surf, skip visual NODRAW back/edge faces (VMF round-trip preserved in sides_meta)
+            if is_glass_surf and "NODRAW" in (side.material or "").upper():
                 continue
             mat = _ensure_material(side.material)
             m_idx = mat_index_map.get(mat.name)
@@ -116,17 +133,6 @@ def _build_merged_brushes_object(solids, name: str, collection, parent_classname
                 uvs_flat.append(1.0 - uv.y)
             faces.append(tuple(range(base_v, base_v + len(rev_pts))))
             face_mats.append(m_idx)
-
-            sides_meta.append({
-                "id": side.id,
-                "pts": [[p.x, p.y, p.z] for p in side.plane.pts],
-                "material": side.material,
-                "uaxis": side.uv.uaxis.format(),
-                "vaxis": side.uv.vaxis.format(),
-                "rotation": side.uv.rotation,
-                "lightmapscale": side.uv.lightmap_scale,
-                "smoothing_groups": side.uv.smoothing_groups,
-            })
         if sides_meta:
             chunk_solids_meta.append({"id": solid.id, "sides": sides_meta})
 
