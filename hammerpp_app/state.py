@@ -363,6 +363,10 @@ class HammerPPState(bpy.types.PropertyGroup):
         name="Entity Class",
         default="info_player_start",
     )
+    color_palette_json: StringProperty(
+        name="Map Color Palette JSON",
+        default="",
+    )
 
     new_object_category: EnumProperty(
         name="Categories",

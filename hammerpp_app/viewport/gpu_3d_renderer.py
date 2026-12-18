@@ -30,6 +30,7 @@ _BATCHES_BY_CAT = {}
 _GPU_TEX_CACHE = {}
 _HELPER_SPRITES = {}
 _ENV_SPRITE_BATCHES = []
+_PARTICLE_BATCHES = []
 _BB_ROT_KEY = None
 _BB_CACHED_BATCHES = []
 _ROPE_BATCH = None
@@ -270,7 +271,7 @@ def invalidate_3d_cache():
 
 def clear_3d_cache():
     """Release all GPU batches, UBOs, textures, and shaders cleanly on shutdown (0 memory leaks)."""
-    global _CACHE_KEY, _BATCHES_BY_CAT, _GPU_TEX_CACHE, _HELPER_SPRITES, _ENV_SPRITE_BATCHES, _ROPE_BATCH, _IO_ARCS
+    global _CACHE_KEY, _BATCHES_BY_CAT, _GPU_TEX_CACHE, _HELPER_SPRITES, _ENV_SPRITE_BATCHES, _PARTICLE_BATCHES, _ROPE_BATCH, _IO_ARCS
     global _BB_ROT_KEY, _BB_CACHED_BATCHES
     global _SEL_CACHE_KEY, _SEL_TRI_BATCH, _SEL_LINE_BATCH, _SEL_BBOX_BATCH, _SEL_AXIS_BATCHES
     global _SHADER_3D, _SHADER_SEL, _FALLBACK_TEX, _LIGHT_UBO, _SOURCE_LIGHTS, _MAP_METRICS
@@ -279,6 +280,7 @@ def clear_3d_cache():
     _GPU_TEX_CACHE = {}
     _HELPER_SPRITES = {}
     _ENV_SPRITE_BATCHES = []
+    _PARTICLE_BATCHES = []
     _BB_ROT_KEY = None
     _BB_CACHED_BATCHES = []
     _ROPE_BATCH = None
@@ -694,6 +696,41 @@ def _rebuild_3d_batches(scene):
             io_arcs.append((col_rgba, batch_for_shader(sel_sh, "LINES", {"pos": np.array(segs, dtype=np.float32)})))
     _IO_ARCS = io_arcs
 
+    # Pre-bake glowing 3D particle emitter plumes for info_particle_system (ZERO per-frame allocations!)
+    global _PARTICLE_BATCHES
+    p_buckets = {}
+    for obj in scene.objects:
+        if obj.hide_viewport:
+            continue
+        if (obj.get("source_classname", "") or "").lower() != "info_particle_system":
+            continue
+        loc = obj.matrix_world.translation
+        ef = ""
+        try:
+            ef = (json.loads(obj.get("source_kv_json", "{}") or "{}").get("effect_name", "") or "").lower()
+        except Exception:
+            pass
+        if any(k in ef for k in ("fire", "flame", "burn", "explod")):
+            col = (1.0, 0.45, 0.08)
+        elif any(k in ef for k in ("smoke", "steam", "dust", "fog")):
+            col = (0.78, 0.80, 0.84)
+        elif any(k in ef for k in ("water", "snow", "rain", "ice", "splash")):
+            col = (0.35, 0.78, 1.0)
+        elif any(k in ef for k in ("spark", "elec", "laser")):
+            col = (0.95, 0.92, 0.25)
+        else:
+            col = (0.85, 0.35, 1.0)
+        pts_l = p_buckets.setdefault(col, [])
+        for k in range(16):
+            ang = k * 2.39996
+            h = (k / 15.0) * 44.0
+            rad = 4.0 + (k / 15.0) * 14.0
+            pts_l.append((loc.x + math.cos(ang) * rad, loc.y + math.sin(ang) * rad, loc.z + h))
+    _PARTICLE_BATCHES = [
+        (col, batch_for_shader(sel_sh, "POINTS", {"pos": np.array(pts_l, dtype=np.float32)}))
+        for col, pts_l in p_buckets.items() if pts_l
+    ]
+
     _MAP_METRICS = {
         "brushes": m_brushes,
         "entities": m_entities,
@@ -968,6 +1005,22 @@ def _draw_hammerpp_3d_viewport():
             p_batch.draw(sel_sh)
             gpu.state.point_size_set(5.5)
             sel_sh.uniform_float("color", (min(1.0, rgb[0] + 0.25), min(1.0, rgb[1] + 0.25), min(1.0, rgb[2] + 0.25), 0.95))
+            p_batch.draw(sel_sh)
+        gpu.state.point_size_set(1.0)
+
+    # Glowing 3D info_particle_system plumes (pre-baked VRAM POINTS batches!)
+    if _PARTICLE_BATCHES and st.show_particles:
+        sel_sh = _get_shader_sel()
+        sel_sh.bind()
+        gpu.state.depth_test_set("LESS_EQUAL")
+        gpu.state.depth_mask_set(False)
+        gpu.state.blend_set("ADDITIVE")
+        for rgb, p_batch in _PARTICLE_BATCHES:
+            gpu.state.point_size_set(14.0)
+            sel_sh.uniform_float("color", (rgb[0], rgb[1], rgb[2], 0.35))
+            p_batch.draw(sel_sh)
+            gpu.state.point_size_set(6.0)
+            sel_sh.uniform_float("color", (min(1.0, rgb[0] + 0.2), min(1.0, rgb[1] + 0.2), min(1.0, rgb[2] + 0.2), 0.88))
             p_batch.draw(sel_sh)
         gpu.state.point_size_set(1.0)
 

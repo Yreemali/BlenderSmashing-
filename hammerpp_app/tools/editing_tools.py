@@ -150,6 +150,8 @@ class HAMMERPP_OT_object_properties(bpy.types.Operator):
     model: bpy.props.StringProperty(name="World Model")
     light_rgbi: bpy.props.StringProperty(name="Brightness (_light)")
     spawnflags: bpy.props.IntProperty(name="Spawnflags", default=0, min=0)
+    flag_bits: bpy.props.BoolVectorProperty(name="Flag Bits", size=12, default=(False,) * 12)
+    reset_defaults: bpy.props.BoolProperty(name="Reset KeyValues to Defaults", default=False)
     extra_kv: bpy.props.StringProperty(name="All KeyValues (JSON)")
 
     # Structured Output adder
@@ -176,6 +178,8 @@ class HAMMERPP_OT_object_properties(bpy.types.Operator):
             self.spawnflags = int(kv.get("spawnflags", "0"))
         except Exception:
             self.spawnflags = 0
+        self.flag_bits = tuple(bool(self.spawnflags & (1 << b)) for b in range(12))
+        self.reset_defaults = False
         self.extra_kv = json.dumps(kv)
         self.add_output_enable = False
         return context.window_manager.invoke_props_dialog(self, width=480)
@@ -193,16 +197,20 @@ class HAMMERPP_OT_object_properties(bpy.types.Operator):
             if self.model or self.classname.startswith("prop_"):
                 layout.prop(self, "model")
             if self.light_rgbi or self.classname.startswith("light"):
-                layout.prop(self, "light_rgbi")
+                r_col = layout.row(align=True)
+                r_col.prop(self, "light_rgbi")
+                r_col.operator("hammerpp.color_picker", text="", icon="COLOR")
             layout.separator()
             layout.prop(self, "extra_kv")
+            layout.prop(self, "reset_defaults", toggle=True, icon="LOOP_BACK")
         elif self.tab == "FLAGS":
             layout.prop(self, "spawnflags")
             box = layout.box()
             col = box.column(align=True)
-            col.label(text="Active Spawnflag Bits:")
-            active_bits = [f"Bit {1 << b} (1<<{b})" for b in range(16) if self.spawnflags & (1 << b)]
-            col.label(text=", ".join(active_bits) if active_bits else "(None)")
+            col.label(text="Spawnflags (with Hammer++ Bit Numbers):")
+            for b in range(12):
+                bit_val = 1 << b
+                col.prop(self, "flag_bits", index=b, text=f"[{bit_val}]  Flag Bit {b}")
         elif self.tab == "OUTPUTS":
             box = layout.box()
             col = box.column(align=True)
@@ -230,16 +238,29 @@ class HAMMERPP_OT_object_properties(bpy.types.Operator):
                 kv = json.loads(self.extra_kv) if self.extra_kv else {}
             except Exception:
                 kv = {}
-            if self.targetname:
-                kv["targetname"] = self.targetname
-            if self.angles:
-                kv["angles"] = self.angles
-            if self.model:
-                kv["model"] = self.model
-            if self.light_rgbi:
-                kv["_light"] = self.light_rgbi
-            if self.spawnflags:
-                kv["spawnflags"] = str(self.spawnflags)
+            if self.reset_defaults:
+                kv = {"classname": self.classname, "angles": "0 0 0"}
+                if self.classname.startswith("light"):
+                    kv["_light"] = "255 255 255 200"
+                self.spawnflags = 0
+            else:
+                if self.targetname:
+                    kv["targetname"] = self.targetname
+                if self.angles:
+                    kv["angles"] = self.angles
+                if self.model:
+                    kv["model"] = self.model
+                if self.light_rgbi:
+                    kv["_light"] = self.light_rgbi
+                # Sync explicit numbered flag checkboxes into spawnflags bitmask
+                bit_mask = self.spawnflags & ~((1 << 12) - 1)
+                for b in range(12):
+                    if self.flag_bits[b]:
+                        bit_mask |= (1 << b)
+                if bit_mask:
+                    kv["spawnflags"] = str(bit_mask)
+                elif "spawnflags" in kv:
+                    del kv["spawnflags"]
             obj["source_kv_json"] = json.dumps(kv)
 
             if self.add_output_enable and self.out_target and self.out_input:

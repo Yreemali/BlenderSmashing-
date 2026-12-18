@@ -116,8 +116,13 @@ class HAMMERPP_MT_tools(bpy.types.Menu):
         layout.operator("hammerpp.prop_scatter_brush", text="Smart Prop Scatter Brush...", icon="PARTICLES")
         layout.operator("hammerpp.visual_texture_browser", text="Visual Texture Browser...", icon="TEXTURE")
         layout.operator("hammerpp.visual_model_browser", text="3D Model Browser (.mdl)...", icon="MESH_DATA")
+        layout.operator("hammerpp.particle_browser", text="Particle Browser (.pcf)...", icon="PARTICLES")
+        layout.operator("hammerpp.sound_browser", text="Sound Browser...", icon="SPEAKER")
+        layout.operator("hammerpp.color_picker", text="Color Picker (C)...", icon="COLOR")
         layout.operator("hammerpp.command_palette", text="Command Palette (Ctrl+K)", icon="VIEWZOOM")
         layout.operator("hammerpp.quick_fix_selected", text="Quick-Fix Selected (All)", icon="TOOL_SETTINGS")
+        layout.separator()
+        layout.operator("hammerpp.keybinding_editor", text="Keybinding Editor...", icon="KEYINGSET")
         layout.operator("hammerpp.options_dialog", text="Options...")
 
 
@@ -198,6 +203,7 @@ class HAMMERPP_MT_context_menu(bpy.types.Menu):
             layout.operator("hammerpp.face_edit_sheet", text="Face Edit Sheet...   (Shift+A)", icon="UV")
             layout.separator()
             layout.operator("hammerpp.quickhide_selected", text="QuickHide Selected   (H)", icon="HIDE_ON")
+            layout.operator("hammerpp.color_picker", text="Color Picker...   (C)", icon="COLOR")
             layout.operator("hammerpp.object_properties", text="Properties   (Alt+Enter)", icon="PROPERTIES")
         else:
             layout.operator("ed.undo", text="Undo   (Ctrl+Z)", icon="LOOP_BACK")

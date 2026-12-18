@@ -119,9 +119,12 @@ class HAMMERPP_OT_clip_brush(bpy.types.Operator):
 class HAMMERPP_OT_face_edit_sheet(bpy.types.Operator):
     bl_idname = "hammerpp.face_edit_sheet"
     bl_label = "Face Edit Sheet (Shift+A)"
-    bl_options = {"REGISTER", "UNDO"}
+    bl_options = {"UNDO"}
 
     material: bpy.props.StringProperty(name="Material", default="DEV/DEV_MEASUREGENERIC01B")
+    apply_nodraw: bpy.props.BoolProperty(name="Quick Apply TOOLS/TOOLSNODRAW", default=False)
+    randomize_shift: bpy.props.BoolProperty(name="Randomize X/Y Shift", default=False)
+    treat_as_one: bpy.props.BoolProperty(name="Treat as One", default=False)
     scale_u: bpy.props.FloatProperty(name="Scale X", default=0.25, min=0.01, max=64.0)
     scale_v: bpy.props.FloatProperty(name="Scale Y", default=0.25, min=0.01, max=64.0)
     shift_u: bpy.props.FloatProperty(name="Shift X", default=0.0)
@@ -149,40 +152,85 @@ class HAMMERPP_OT_face_edit_sheet(bpy.types.Operator):
 
     def invoke(self, context, event):
         self.material = context.scene.hammerpp.current_material
-        return context.window_manager.invoke_props_dialog(self, width=380)
+        self.apply_nodraw = False
+        self.randomize_shift = False
+        return context.window_manager.invoke_props_dialog(self, width=420)
+
+    def draw(self, context):
+        from .. import i18n_ru
+        layout = i18n_ru.wrap(self.layout)
+        row = layout.row(align=True)
+        row.prop(self, "material")
+        layout.prop(self, "apply_nodraw", toggle=True, icon="HIDE_ON")
+
+        box = layout.box()
+        r1 = box.row(align=True)
+        r1.prop(self, "scale_u")
+        r1.prop(self, "scale_v")
+        r2 = box.row(align=True)
+        r2.prop(self, "shift_u")
+        r2.prop(self, "shift_v")
+        r3 = box.row(align=True)
+        r3.prop(self, "rotation")
+        r3.prop(self, "lightmap_scale")
+
+        r4 = layout.row(align=True)
+        r4.prop(self, "randomize_shift", toggle=True)
+        r4.prop(self, "treat_as_one", toggle=True)
+        layout.prop(self, "align_mode", expand=True)
+        layout.prop(self, "justify_mode")
 
     def execute(self, context):
         if sc is None:
             return {"CANCELLED"}
-        obj = context.active_object
-        if obj is None or obj.get("source_type") != "brush":
+        import random
+        from .. import textures
+        sel_brushes = [
+            o for o in context.view_layer.objects
+            if o is not None and o.select_get() and o.get("source_type") == "brush"
+        ]
+        if not sel_brushes and context.active_object and context.active_object.get("source_type") == "brush":
+            sel_brushes = [context.active_object]
+        if not sel_brushes:
             self.report({"WARNING"}, "Select a brush for Face Edit Sheet")
             return {"CANCELLED"}
 
-        smeta = json.loads(obj.get("source_sides_json", "[]"))
-        for sm in smeta:
-            sm["material"] = self.material
-            sm["rotation"] = self.rotation
-            sm["lightmapscale"] = self.lightmap_scale
-            pts = sm["pts"]
-            pl = sc.Plane.from_points(sc.Vec3(*pts[0]), sc.Vec3(*pts[1]), sc.Vec3(*pts[2]))
-            uv = sc.Valve220UV()
-            if self.align_mode == "WORLD":
-                uv.align_to_world(pl.normal)
-            else:
-                uv.align_to_face(pl.normal)
-            uv.uaxis.scale = self.scale_u
-            uv.vaxis.scale = self.scale_v
-            uv.uaxis.offset = self.shift_u
-            uv.vaxis.offset = self.shift_v
-            if abs(self.rotation) > 1e-4:
-                uv.apply_rotation(pl.normal, self.rotation)
-            sm["uaxis"] = uv.uaxis.format()
-            sm["vaxis"] = uv.vaxis.format()
+        target_mat = "TOOLS/TOOLSNODRAW" if self.apply_nodraw else self.material
+        su = random.uniform(-256.0, 256.0) if self.randomize_shift else self.shift_u
+        sv = random.uniform(-256.0, 256.0) if self.randomize_shift else self.shift_v
+        b_mat = textures.get_or_create_source_material(target_mat)
 
-        obj["source_sides_json"] = json.dumps(smeta)
-        context.scene.hammerpp.current_material = self.material
-        self.report({"INFO"}, f"Applied Valve 220 UV & material '{self.material}'")
+        for obj in sel_brushes:
+            smeta = json.loads(obj.get("source_sides_json", "[]"))
+            for sm in smeta:
+                sm["material"] = target_mat
+                sm["rotation"] = self.rotation
+                sm["lightmapscale"] = self.lightmap_scale
+                pts = sm["pts"]
+                pl = sc.Plane.from_points(sc.Vec3(*pts[0]), sc.Vec3(*pts[1]), sc.Vec3(*pts[2]))
+                uv = sc.Valve220UV()
+                if self.align_mode == "WORLD":
+                    uv.align_to_world(pl.normal)
+                else:
+                    uv.align_to_face(pl.normal)
+                uv.uaxis.scale = self.scale_u
+                uv.vaxis.scale = self.scale_v
+                uv.uaxis.offset = su if self.treat_as_one else (random.uniform(-256.0, 256.0) if self.randomize_shift else self.shift_u)
+                uv.vaxis.offset = sv if self.treat_as_one else (random.uniform(-256.0, 256.0) if self.randomize_shift else self.shift_v)
+                if abs(self.rotation) > 1e-4:
+                    uv.apply_rotation(pl.normal, self.rotation)
+                sm["uaxis"] = uv.uaxis.format()
+                sm["vaxis"] = uv.vaxis.format()
+            obj["source_sides_json"] = json.dumps(smeta)
+            if obj.data is not None:
+                obj.data.materials.clear()
+                obj.data.materials.append(b_mat)
+                obj.data.update()
+
+        context.scene.hammerpp.current_material = target_mat
+        from ..viewport import gpu_3d_renderer
+        gpu_3d_renderer.invalidate_3d_cache()
+        self.report({"INFO"}, f"Applied Valve 220 UV & material '{target_mat}' to {len(sel_brushes)} brush(es)")
         return {"FINISHED"}
 
 
