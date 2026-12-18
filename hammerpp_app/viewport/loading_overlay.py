@@ -89,6 +89,31 @@ def _draw_loading_overlay():
 
     rw, rh = ctx.region.width, ctx.region.height
 
+    # 0. Authentic Hammer++ Mini RGB Axis Compass (X/Y/Z) in bottom-left corner of 3D viewport
+    if not _ACTIVE:
+        rot_inv = ctx.region_data.view_rotation.inverted().to_matrix()
+        ox, oy = 32.0, 32.0
+        alen = 20.0
+        sh_c = gpu.shader.from_builtin("UNIFORM_COLOR")
+        gpu.state.blend_set("ALPHA")
+        gpu.state.line_width_set(2.0)
+        sh_c.bind()
+        for col_idx, col_rgba, lbl in (
+            (0, (0.95, 0.22, 0.20, 0.95), "X"),
+            (1, (0.20, 0.90, 0.26, 0.95), "Y"),
+            (2, (0.24, 0.48, 1.00, 0.95), "Z"),
+        ):
+            v = rot_inv.col[col_idx]
+            ex, ey = ox + v.x * alen, oy + v.y * alen
+            sh_c.uniform_float("color", col_rgba)
+            batch_for_shader(sh_c, "LINES", {"pos": [(ox, oy), (ex, ey)]}).draw(sh_c)
+            blf.size(0, 10)
+            blf.color(0, col_rgba[0], col_rgba[1], col_rgba[2], 0.95)
+            blf.position(0, ex + 2.0, ey - 3.0, 0.0)
+            blf.draw(0, lbl)
+        gpu.state.blend_set("NONE")
+        gpu.state.line_width_set(1.0)
+
     # 1. Authentic Hammer++ Center Crosshair (+) when 3D FPS Fly Camera (MMB / Z) is active
     scn = getattr(ctx, "scene", None)
     if scn is not None and hasattr(scn, "hammerpp") and scn.hammerpp.fly_camera_active:

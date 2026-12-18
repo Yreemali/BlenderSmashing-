@@ -918,14 +918,14 @@ def _draw_hammerpp_3d_viewport():
             sel_sh.uniform_float("color", col_rgba)
             arc_batch.draw(sel_sh)
 
-    # Pass 4: Hammer++ Red Selection Tint + Wireframe
+    # Pass 4: Authentic Hammer++ Selection (subtle tint + crisp yellow bbox + long thin RGB X/Y/Z axes!)
     sel_objs = [o for o in context.view_layer.objects if o.select_get() and o.type == "MESH"]
     sel_key = tuple((o.as_pointer(), tuple(round(c, 2) for c in o.location)) for o in sel_objs[:64])
     if sel_key != _SEL_CACHE_KEY:
         _rebuild_selection_batches(sel_objs)
         _SEL_CACHE_KEY = sel_key
 
-    if _SEL_TRI_BATCH is not None or _SEL_LINE_BATCH is not None:
+    if _SEL_TRI_BATCH is not None or _SEL_LINE_BATCH is not None or sel_objs:
         sel_sh = _get_shader_sel()
         sel_sh.bind()
         gpu.state.depth_test_set("LESS_EQUAL")
@@ -933,12 +933,58 @@ def _draw_hammerpp_3d_viewport():
         gpu.state.blend_set("ALPHA")
         gpu.state.face_culling_set("NONE")
         if _SEL_TRI_BATCH is not None:
-            sel_sh.uniform_float("color", (0.95, 0.14, 0.10, 0.28))
+            sel_sh.uniform_float("color", (0.95, 0.20, 0.14, 0.14))
             _SEL_TRI_BATCH.draw(sel_sh)
         if _SEL_LINE_BATCH is not None:
-            gpu.state.line_width_set(1.5)
-            sel_sh.uniform_float("color", (1.0, 0.88, 0.15, 0.92))
+            gpu.state.line_width_set(1.3)
+            sel_sh.uniform_float("color", (1.0, 0.92, 0.18, 0.90))
             _SEL_LINE_BATCH.draw(sel_sh)
+
+        # Draw Hammer++ yellow outer bounding box + long thin RGB X/Y/Z axis gizmo on active/selected objects
+        if sel_objs:
+            from mathutils import Vector as _Vec
+            mn = [1e18, 1e18, 1e18]
+            mx = [-1e18, -1e18, -1e18]
+            for o in sel_objs[:32]:
+                for corner in o.bound_box:
+                    wc = o.matrix_world @ _Vec(corner)
+                    for ax in range(3):
+                        if wc[ax] < mn[ax]: mn[ax] = wc[ax]
+                        if wc[ax] > mx[ax]: mx[ax] = wc[ax]
+            if mn[0] < mx[0]:
+                # 12 bounding box edges in crisp Hammer++ yellow
+                x0, y0, z0 = mn
+                x1, y1, z1 = mx
+                bbox_segs = [
+                    (x0, y0, z0), (x1, y0, z0), (x1, y0, z0), (x1, y1, z0),
+                    (x1, y1, z0), (x0, y1, z0), (x0, y1, z0), (x0, y0, z0),
+                    (x0, y0, z1), (x1, y0, z1), (x1, y0, z1), (x1, y1, z1),
+                    (x1, y1, z1), (x0, y1, z1), (x0, y1, z1), (x0, y0, z1),
+                    (x0, y0, z0), (x0, y0, z1), (x1, y0, z0), (x1, y0, z1),
+                    (x1, y1, z0), (x1, y1, z1), (x0, y1, z0), (x0, y1, z1),
+                ]
+                gpu.state.line_width_set(1.6)
+                sel_sh.uniform_float("color", (1.0, 0.95, 0.20, 0.96))
+                batch_for_shader(sel_sh, "LINES", {"pos": bbox_segs}).draw(sel_sh)
+
+                # Long thin RGB axes (X red, Y green, Z blue) from center, matching Hammer++ gizmo!
+                cx, cy, cz = (x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5
+                diag = max(36.0, math.sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2 + (z1 - z0) ** 2) * 0.85)
+                ax_len = min(220.0, diag)
+                gpu.state.depth_test_set("NONE")
+                gpu.state.line_width_set(2.0)
+                for vec, col_a in (
+                    ((ax_len, 0.0, 0.0), (0.96, 0.22, 0.20, 0.95)),
+                    ((0.0, ax_len, 0.0), (0.20, 0.92, 0.26, 0.95)),
+                    ((0.0, 0.0, ax_len), (0.24, 0.45, 1.00, 0.95)),
+                ):
+                    sel_sh.uniform_float("color", col_a)
+                    batch_for_shader(
+                        sel_sh,
+                        "LINES",
+                        {"pos": [(cx, cy, cz), (cx + vec[0], cy + vec[1], cz + vec[2])]},
+                    ).draw(sel_sh)
+                gpu.state.depth_test_set("LESS_EQUAL")
 
     gpu.state.depth_mask_set(True)
     gpu.state.blend_set("NONE")

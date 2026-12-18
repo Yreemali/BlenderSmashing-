@@ -575,13 +575,28 @@ class HAMMERPP_PT_new_objects(bpy.types.Panel):
 def draw_hammerpp_statusbar(self, context):
     layout = self.layout
     st = context.scene.hammerpp
-    sel = context.selected_objects
+    sel = [o for o in context.view_layer.objects if o.select_get()]
     if not sel:
         sel_text = "No selection."
     elif len(sel) == 1:
         obj = sel[0]
         d = obj.dimensions
-        sel_text = f"{obj.name}  ({int(round(d.x))}w x {int(round(d.y))}l x {int(round(d.z))}h)"
+        cls_name = obj.get("source_classname", "") or obj.name
+        sid = obj.get("source_id", 0)
+        # Compute distance from 3D camera eye to selected object (like original Hammer++ statusbar!)
+        dist_str = ""
+        if context.screen:
+            for a in context.screen.areas:
+                if a.type == "VIEW_3D":
+                    r3d = a.spaces.active.region_3d
+                    if r3d and r3d.view_perspective == "PERSP":
+                        from mathutils import Vector as _Vec
+                        fwd = r3d.view_rotation @ _Vec((0.0, 0.0, -1.0))
+                        eye = r3d.view_location - fwd * r3d.view_distance
+                        dist = (obj.matrix_world.translation - eye).length
+                        dist_str = f" [dist: {dist:.1f}]"
+                        break
+        sel_text = f"{cls_name} [ID: {sid}]{dist_str}   ({int(round(d.x))}w x {int(round(d.y))}l x {int(round(d.z))}h)"
     else:
         sel_text = f"{len(sel)} objects selected"
 

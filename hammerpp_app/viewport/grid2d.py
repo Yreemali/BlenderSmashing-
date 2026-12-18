@@ -424,6 +424,21 @@ def _draw_viewport_corner_label():
         blf.position(font_id, 10, 12, 0)
         blf.draw(font_id, dims)
 
+    # Authentic Hammer++ yellow classname label next to selected object in 2D orthographic viewports
+    if r3d.view_perspective != "PERSP":
+        from bpy_extras import view3d_utils
+        from mathutils import Vector as _Vec
+        sel = [o for o in ctx.view_layer.objects if o.select_get()]
+        if len(sel) == 1:
+            obj = sel[0]
+            cls_lbl = obj.get("source_classname", "") or obj.name
+            sp = view3d_utils.location_3d_to_region_2d(region, r3d, obj.matrix_world.translation)
+            if sp is not None and 0 <= sp.x <= region.width and 0 <= sp.y <= region.height:
+                blf.size(font_id, 11)
+                blf.color(font_id, 1.0, 0.92, 0.25, 0.95)
+                blf.position(font_id, sp.x + 8.0, sp.y - 14.0, 0.0)
+                blf.draw(font_id, cls_lbl)
+
 
 def register():
     global _DRAW_HANDLE_VIEW, _DRAW_HANDLE_PIXEL
