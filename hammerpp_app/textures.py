@@ -732,7 +732,7 @@ def get_or_create_source_material(mat_name: str):
     nt.nodes.clear()
 
     out_node = nt.nodes.new("ShaderNodeOutputMaterial")
-    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    diff_node = nt.nodes.new("ShaderNodeBsdfDiffuse")
     tex_node = nt.nodes.new("ShaderNodeTexImage")
 
     is_water = False
@@ -764,21 +764,24 @@ def get_or_create_source_material(mat_name: str):
 
     if is_water:
         mat["source_is_water"] = True
-        bsdf.inputs["Roughness"].default_value = 0.14
-        bsdf.inputs["Specular IOR Level"].default_value = 0.65
-    else:
-        bsdf.inputs["Roughness"].default_value = 0.88
-        bsdf.inputs["Specular IOR Level"].default_value = 0.15
 
     tex_node.image = img
     tex_node.interpolation = "Linear"
+    nt.links.new(tex_node.outputs["Color"], diff_node.inputs["Color"])
 
-    nt.links.new(tex_node.outputs["Color"], bsdf.inputs["Base Color"])
     if is_alpha:
-        nt.links.new(tex_node.outputs["Alpha"], bsdf.inputs["Alpha"])
+        transp_node = nt.nodes.new("ShaderNodeBsdfTransparent")
+        mix_node = nt.nodes.new("ShaderNodeMixShader")
+        mix_node.name = "HAMMERPP_MAIN_SHADER"
+        nt.links.new(tex_node.outputs["Alpha"], mix_node.inputs["Fac"])
+        nt.links.new(transp_node.outputs["BSDF"], mix_node.inputs[1])
+        nt.links.new(diff_node.outputs["BSDF"], mix_node.inputs[2])
+        nt.links.new(mix_node.outputs["Shader"], out_node.inputs["Surface"])
         if hasattr(mat, "surface_render_method"):
             mat.surface_render_method = "BLENDED" if (is_water or tool_spec is not None or "GLASS" in key) else "DITHERED"
-    nt.links.new(bsdf.outputs["BSDF"], out_node.inputs["Surface"])
+    else:
+        diff_node.name = "HAMMERPP_MAIN_SHADER"
+        nt.links.new(diff_node.outputs["BSDF"], out_node.inputs["Surface"])
 
     mat.use_backface_culling = not (is_nocull or is_alpha)
     return mat

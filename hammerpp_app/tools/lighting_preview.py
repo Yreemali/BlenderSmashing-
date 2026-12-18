@@ -375,21 +375,27 @@ def sync_tool_and_nodraw_materials(
             should_hide = hide_tools
         nt = mat.node_tree
         out_node = None
-        bsdf_node = None
+        main_node = None
         transp_node = None
         for n in nt.nodes:
             if n.type == "OUTPUT_MATERIAL":
                 out_node = n
-            elif n.type == "BSDF_PRINCIPLED":
-                bsdf_node = n
-            elif n.type == "BSDF_TRANSPARENT":
+            elif n.name == "HAMMERPP_MAIN_SHADER":
+                main_node = n
+            elif n.name == "HAMMERPP_HIDE_TRANSP":
                 transp_node = n
+        if main_node is None:
+            for n in nt.nodes:
+                if n.type in ("MIX_SHADER", "BSDF_DIFFUSE", "BSDF_PRINCIPLED"):
+                    main_node = n
+                    break
         if out_node is None:
             continue
 
         if should_hide:
             if transp_node is None:
                 transp_node = nt.nodes.new("ShaderNodeBsdfTransparent")
+                transp_node.name = "HAMMERPP_HIDE_TRANSP"
             for lnk in list(out_node.inputs["Surface"].links):
                 nt.links.remove(lnk)
             nt.links.new(transp_node.outputs["BSDF"], out_node.inputs["Surface"])
@@ -398,10 +404,10 @@ def sync_tool_and_nodraw_materials(
             if hasattr(mat, "use_transparent_shadow"):
                 mat.use_transparent_shadow = True
         else:
-            if bsdf_node is not None:
+            if main_node is not None:
                 for lnk in list(out_node.inputs["Surface"].links):
                     nt.links.remove(lnk)
-                nt.links.new(bsdf_node.outputs["BSDF"], out_node.inputs["Surface"])
+                nt.links.new(main_node.outputs[0], out_node.inputs["Surface"])
 
 
 def set_tool_materials_preview_mode(hide_tools: bool):

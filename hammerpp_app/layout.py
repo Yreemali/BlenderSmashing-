@@ -34,13 +34,34 @@ def _configure_view3d_area(win, area, role: str):
 
         r3d = space.region_3d
         if role == "3D":
-            # Fast Hammer++ "3D Textured Shaded" (instant 60+ FPS, zero shader compile lag)
+            # Fast Hammer++ "3D Textured Shaded" (Workbench GPU, instant 60+ FPS)
             space.shading.type = "SOLID"
             space.shading.light = "STUDIO"
             space.shading.color_type = "TEXTURE"
             space.shading.show_backface_culling = True
             space.shading.background_type = "VIEWPORT"
             space.shading.background_color = (0.28, 0.36, 0.46)
+            # Pre-configure fast neutral World + EEVEE Next so switching to Real Alpha / Lighting Preview has zero magenta
+            scn = bpy.context.scene
+            if scn is not None:
+                if scn.world is None:
+                    scn.world = bpy.data.worlds.new("HammerPP_World")
+                scn.world.use_nodes = True
+                wnt = scn.world.node_tree
+                if wnt and not any(n.type == "BACKGROUND" for n in wnt.nodes):
+                    wnt.nodes.clear()
+                    bg = wnt.nodes.new("ShaderNodeBackground")
+                    bg.inputs["Color"].default_value = (0.78, 0.82, 0.88, 1.0)
+                    bg.inputs["Strength"].default_value = 1.15
+                    wout = wnt.nodes.new("ShaderNodeOutputWorld")
+                    wnt.links.new(bg.outputs["Background"], wout.inputs["Surface"])
+                if hasattr(scn, "eevee"):
+                    if hasattr(scn.eevee, "use_raytracing"):
+                        scn.eevee.use_raytracing = False
+                    if hasattr(scn.eevee, "use_shadows"):
+                        scn.eevee.use_shadows = False
+                    if hasattr(scn.eevee, "taa_samples"):
+                        scn.eevee.taa_samples = 1
             r3d.view_perspective = "PERSP"
             r3d.lock_rotation = False
             r3d.view_location = Vector((0.0, 0.0, 80.0))
