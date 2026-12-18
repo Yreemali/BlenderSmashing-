@@ -257,6 +257,42 @@ def _create_point_entity_object(ent_blk, collection):
                 obj.rotation_euler = (roll, pitch, yaw)
             except Exception:
                 pass
+    elif cls in ("env_sprite", "env_sprite_oriented", "env_lightglow"):
+        # Render real colored glowing Source sprite (garland bulbs, light halos, etc.) instead of OBSOLETE!
+        spr_path = (model_path or "sprites/glow01.vmt").replace("\\", "/")
+        if spr_path.lower().startswith("materials/"):
+            spr_path = spr_path[len("materials/"):]
+        if spr_path.lower().endswith((".vmt", ".spr")):
+            spr_path = spr_path[:-4]
+        rc_parts = (kv.get("rendercolor", "255 255 255") or "255 255 255").split()
+        try:
+            rc = (
+                max(0.0, min(1.0, float(rc_parts[0]) / 255.0)),
+                max(0.0, min(1.0, float(rc_parts[1]) / 255.0)),
+                max(0.0, min(1.0, float(rc_parts[2]) / 255.0)),
+            ) if len(rc_parts) >= 3 else (1.0, 1.0, 1.0)
+        except Exception:
+            rc = (1.0, 1.0, 1.0)
+        try:
+            sc_val = float(kv.get("scale", "0.25") or "0.25")
+        except Exception:
+            sc_val = 0.25
+        # Lightweight raycastable mesh with sprite material
+        h = max(3.0, min(12.0, sc_val * 12.0))
+        smesh = bpy.data.meshes.new(f"spr_{ent_id}")
+        smesh.from_pydata(
+            [(-h, -h, -h), (h, -h, -h), (h, h, -h), (-h, h, -h),
+             (-h, -h,  h), (h, -h,  h), (h, h,  h), (-h, h,  h)],
+            [],
+            [(0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (2, 3, 7, 6), (1, 2, 6, 5), (3, 0, 4, 7)],
+        )
+        smesh.materials.append(_ensure_material(spr_path))
+        smesh.update()
+        obj = bpy.data.objects.new(f"{cls}_{ent_id}", smesh)
+        obj.color = (*rc, 1.0)
+        obj["source_is_env_sprite"] = True
+        obj["source_sprite_color"] = list(rc)
+        obj["source_sprite_radius"] = max(4.0, min(48.0, sc_val * 24.0))
     elif cls == "info_overlay":
         # Authentic Hammer info_overlay: render as a flat textured decal quad on the surface (NEVER a blue cube!)
         def _pvec(k, default=(0.0, 0.0, 0.0)):

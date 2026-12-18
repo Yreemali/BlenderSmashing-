@@ -32,6 +32,10 @@ _GPU_TEX_CACHE = {}
 # Camera-facing billboard sprites for Hammer editor point-entity helpers:
 # dict[img_ptr] -> (bpy.types.Image, np.ndarray of (N, 3) world centers, half_size)
 _HELPER_SPRITES = {}
+# Colored env_sprite glowing billboards (garland bulbs, light halos): list of (img, center_xyz, radius, rgb)
+_ENV_SPRITES = []
+# Catenary rope/cable curves (move_rope / keyframe_rope -> NextKey): GPUBatch of LINES
+_ROPE_BATCH = None
 
 # Selection wireframe/tint cache
 _SEL_CACHE_KEY = None
@@ -197,13 +201,15 @@ def invalidate_3d_cache():
 
 def clear_3d_cache():
     """Release all GPU batches, textures, and shaders cleanly on shutdown (0 memory leaks)."""
-    global _CACHE_KEY, _BATCHES_BY_CAT, _GPU_TEX_CACHE, _HELPER_SPRITES
+    global _CACHE_KEY, _BATCHES_BY_CAT, _GPU_TEX_CACHE, _HELPER_SPRITES, _ENV_SPRITES, _ROPE_BATCH
     global _SEL_CACHE_KEY, _SEL_TRI_BATCH, _SEL_LINE_BATCH
     global _SHADER_3D, _SHADER_SEL, _FALLBACK_TEX
     _CACHE_KEY = None
     _BATCHES_BY_CAT = {}
     _GPU_TEX_CACHE = {}
     _HELPER_SPRITES = {}
+    _ENV_SPRITES = []
+    _ROPE_BATCH = None
     _SEL_CACHE_KEY = None
     _SEL_TRI_BATCH = None
     _SEL_LINE_BATCH = None
@@ -214,7 +220,7 @@ def clear_3d_cache():
 
 def _rebuild_3d_batches(scene):
     """Vectorized NumPy build of persistent VRAM GPUBatches grouped by (category, material)."""
-    global _BATCHES_BY_CAT, _HELPER_SPRITES
+    global _BATCHES_BY_CAT, _HELPER_SPRITES, _ENV_SPRITES, _ROPE_BATCH
 
     # Accumulate lists of numpy arrays per (cat, mat_name)
     pos_buckets = {}
@@ -222,6 +228,8 @@ def _rebuild_3d_batches(scene):
     uv_buckets = {}
     meta_buckets = {}
     sprite_buckets = {}  # img_ptr -> [img, [center_xyz, ...], half_size]
+    env_sprites = []
+    rope_nodes = {}      # targetname -> (pos_xyz, next_key, slack)
 
     for obj in scene.objects:
         if obj.type != "MESH" or obj.data is None:
@@ -232,6 +240,38 @@ def _rebuild_3d_batches(scene):
         n_verts = len(mesh.vertices)
         n_polys = len(mesh.polygons)
         if n_verts == 0 or n_polys == 0:
+            continue
+
+        # Collect move_rope / keyframe_rope nodes for catenary cable rendering
+        cls_l = (obj.get("source_classname", "") or "").lower()
+        if cls_l in ("move_rope", "keyframe_rope"):
+            import json as _json
+            try:
+                kv = _json.loads(obj.get("source_kv_json", "{}"))
+            except Exception:
+                kv = {}
+            tname = (kv.get("targetname") or "").strip().lower()
+            nkey = (kv.get("NextKey") or kv.get("nextkey") or "").strip().lower()
+            try:
+                slack = float(kv.get("Slack", kv.get("slack", "25")) or "25")
+            except Exception:
+                slack = 25.0
+            loc = obj.matrix_world.translation
+            rope_nodes[tname or f"__anon_{obj.as_pointer()}"] = (
+                np.array([loc.x, loc.y, loc.z], dtype=np.float32),
+                nkey,
+                slack,
+            )
+            continue
+
+        # Colored glowing env_sprite billboards (garland bulbs, light halos)
+        if obj.get("source_is_env_sprite", False):
+            mat = mesh.materials[0] if len(mesh.materials) > 0 else None
+            img, _, _, _, _, _, _ = _get_material_image_and_props(mat)
+            loc = obj.matrix_world.translation
+            scol = obj.get("source_sprite_color", [1.0, 1.0, 1.0])
+            srad = float(obj.get("source_sprite_radius", 8.0))
+            env_sprites.append((img, (loc.x, loc.y, loc.z), srad, (float(scol[0]), float(scol[1]), float(scol[2]))))
             continue
 
         # Authentic Hammer++ camera-facing 2D billboard sprites for point-entity helpers (8-vert cube -> single billboard!)
@@ -369,6 +409,28 @@ def _rebuild_3d_batches(scene):
         for ptr, (img, centers, hs) in sprite_buckets.items()
         if centers
     }
+    _ENV_SPRITES = env_sprites
+
+    # Build sagging catenary curves for move_rope / keyframe_rope -> NextKey
+    rope_segs = []
+    for _name, (p0, nkey, slack) in rope_nodes.items():
+        if nkey and nkey in rope_nodes:
+            p1 = rope_nodes[nkey][0]
+            sag = max(2.0, slack * 0.35)
+            n_seg = 12
+            prev = p0
+            for si in range(1, n_seg + 1):
+                t = si / n_seg
+                pt = p0 * (1.0 - t) + p1 * t
+                pt = pt.copy()
+                pt[2] -= 4.0 * sag * t * (1.0 - t)
+                rope_segs.append(prev)
+                rope_segs.append(pt)
+                prev = pt
+    if rope_segs:
+        _ROPE_BATCH = batch_for_shader(_get_shader_sel(), "LINES", {"pos": np.array(rope_segs, dtype=np.float32)})
+    else:
+        _ROPE_BATCH = None
 
 
 def _rebuild_selection_batches(selected_objs):
@@ -522,13 +584,57 @@ def _draw_hammerpp_3d_viewport():
                 shader.uniform_float("u_flat_col", (1.0, 1.0, 1.0, 1.0))
                 bb_batch.draw(shader)
 
-    # Pass 3: Translucent blended (water, overlays, ALL glass windows, toolbrushes)
+    # Pass 3: Translucent blended (water, overlays, ALL glass windows, toolbrushes, env_sprite garland bulbs & ropes)
     if getattr(st, "show_water", True):
         _draw_cat("WATER", False, "ALPHA")
     _draw_cat("OVERLAY", False, "ALPHA")
     _draw_cat("ALPHA_BLEND", False, "ALPHA")
     if st.show_toolbrushes:
         _draw_cat("TOOL", False, "ALPHA")
+
+    # Draw sagging catenary ropes/garland wires
+    if _ROPE_BATCH is not None:
+        sel_sh = _get_shader_sel()
+        sel_sh.bind()
+        gpu.state.depth_test_set("LESS_EQUAL")
+        gpu.state.depth_mask_set(True)
+        gpu.state.blend_set("NONE")
+        gpu.state.line_width_set(2.0)
+        sel_sh.uniform_float("color", (0.14, 0.14, 0.14, 1.0))
+        _ROPE_BATCH.draw(sel_sh)
+        shader.bind()
+        shader.uniform_float("u_mvp", mvp)
+
+    # Draw colored glowing env_sprite billboards (garland lights, halos) with additive glow!
+    if _ENV_SPRITES and st.show_sprites:
+        rot_m = r3d.view_rotation.to_matrix()
+        cam_r = np.array(rot_m.col[0], dtype=np.float32)
+        cam_u = np.array(rot_m.col[1], dtype=np.float32)
+        cam_f = np.array(rot_m.col[2], dtype=np.float32)
+        gpu.state.depth_test_set("LESS_EQUAL")
+        gpu.state.depth_mask_set(False)
+        gpu.state.blend_set("ADDITIVE")
+        gpu.state.face_culling_set("NONE")
+        # Draw crisp glowing colored bulbs with radial falloff using UNIFORM_COLOR circles or sprite texture
+        sel_sh = _get_shader_sel()
+        sel_sh.bind()
+        # 8-segment glowing disc per env_sprite in its true rendercolor
+        ang = np.linspace(0.0, 2.0 * np.pi, 9, dtype=np.float32)
+        ca = np.cos(ang)
+        sa = np.sin(ang)
+        for _img, center, rad, rgb in _ENV_SPRITES:
+            c = np.array(center, dtype=np.float32)
+            # Soft outer glow + bright inner core
+            for r_mul, a_val in ((rad * 0.65, 0.35), (rad * 0.28, 0.85)):
+                pts = []
+                for k in range(8):
+                    p1 = c + (cam_r * ca[k] + cam_u * sa[k]) * r_mul
+                    p2 = c + (cam_r * ca[k + 1] + cam_u * sa[k + 1]) * r_mul
+                    pts.extend([c, p1, p2])
+                bb = batch_for_shader(sel_sh, "TRIS", {"pos": np.array(pts, dtype=np.float32)})
+                sel_sh.uniform_float("color", (rgb[0], rgb[1], rgb[2], a_val))
+                bb.draw(sel_sh)
+        gpu.state.blend_set("NONE")
 
     # Pass 4: Authentic Hammer++ Red Selection Tint + Wireframe Overlay
     sel_objs = [o for o in context.view_layer.objects if o.select_get() and o.type == "MESH"]

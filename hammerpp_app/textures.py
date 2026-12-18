@@ -230,6 +230,13 @@ _EDITOR_SPRITE_ALIASES = {
     "info_node_hint": "editor/info_node",
     "info_node_air": "editor/info_node",
     "info_node_climb": "editor/info_node",
+    "move_rope": "editor/ficool2/rope",
+    "keyframe_rope": "editor/ficool2/rope",
+    "func_useableladder": "editor/info_target",
+    "info_lighting": "editor/light",
+    "env_sun": "editor/light_env",
+    "water_lod_control": "editor/env_cubemap",
+    "env_sprite": "editor/env_sprite",
 }
 
 
