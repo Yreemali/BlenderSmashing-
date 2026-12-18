@@ -81,16 +81,44 @@ def _draw_outline(shader, x0, y0, x1, y1, color):
 
 
 def _draw_loading_overlay():
-    if not _ACTIVE:
-        return
     ctx = bpy.context
     if ctx is None or ctx.region is None or ctx.region_data is None:
         return
-    # Draw centered in the 3D Perspective viewport (like Hammer++'s modal progress popup)
     if ctx.region_data.view_perspective != "PERSP":
         return
 
     rw, rh = ctx.region.width, ctx.region.height
+
+    # 1. Authentic Hammer++ Center Crosshair (+) when 3D FPS Fly Camera (MMB / Z) is active
+    scn = getattr(ctx, "scene", None)
+    if scn is not None and hasattr(scn, "hammerpp") and scn.hammerpp.fly_camera_active:
+        cx, cy = rw * 0.5, rh * 0.5
+        arm = 9.0
+        gap = 2.0
+        shader = gpu.shader.from_builtin("UNIFORM_COLOR")
+        gpu.state.blend_set("ALPHA")
+        shader.bind()
+        # Subtle dark outline for contrast on snow/bright skies
+        gpu.state.line_width_set(3.0)
+        segs = [
+            (cx - arm, cy), (cx - gap, cy),
+            (cx + gap, cy), (cx + arm, cy),
+            (cx, cy - arm), (cx, cy - gap),
+            (cx, cy + gap), (cx, cy + arm),
+        ]
+        b = batch_for_shader(shader, "LINES", {"pos": segs})
+        shader.uniform_float("color", (0.0, 0.0, 0.0, 0.75))
+        b.draw(shader)
+        # Crisp bright crosshair
+        gpu.state.line_width_set(1.5)
+        shader.uniform_float("color", (0.95, 1.0, 0.95, 0.95))
+        b.draw(shader)
+        gpu.state.blend_set("NONE")
+        gpu.state.line_width_set(1.0)
+
+    if not _ACTIVE:
+        return
+
     box_w, box_h = 340.0, 96.0
     x0 = (rw - box_w) * 0.5
     y0 = (rh - box_h) * 0.5

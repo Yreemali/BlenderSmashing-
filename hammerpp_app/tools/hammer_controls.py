@@ -192,7 +192,8 @@ class HAMMERPP_OT_mmb_pan_2d(bpy.types.Operator):
         if r3d is None:
             return {"PASS_THROUGH"}
         if r3d.view_perspective == "PERSP":
-            return bpy.ops.hammerpp.mouselook_3d("INVOKE_DEFAULT")
+            # Authentic Hammer++: MMB in 3D toggles center-locked FPS crosshair fly-camera!
+            return bpy.ops.hammerpp.fly_camera("INVOKE_DEFAULT")
         return bpy.ops.view3d.move("INVOKE_DEFAULT")
 
 
@@ -209,7 +210,8 @@ class HAMMERPP_OT_fly_camera(bpy.types.Operator):
 
         self.r3d = r3d
         self.region = region
-        self.keys = set()
+        self.keys = set(_HANDOFF_MOVE_KEYS)
+        _HANDOFF_MOVE_KEYS.clear()
         self.speed = 900.0  # Hammer units per second
         self._last_time = time.monotonic()
 
@@ -227,6 +229,8 @@ class HAMMERPP_OT_fly_camera(bpy.types.Operator):
         context.scene.hammerpp.fly_camera_active = True
         context.window.cursor_modal_set("NONE")
         context.window.cursor_warp(self.center_x, self.center_y)
+        if context.area:
+            context.area.tag_redraw()
         self._timer = context.window_manager.event_timer_add(0.016, window=context.window)
         context.window_manager.modal_handler_add(self)
         return {"RUNNING_MODAL"}
@@ -268,9 +272,11 @@ class HAMMERPP_OT_fly_camera(bpy.types.Operator):
             pass
         if getattr(context, "scene", None) is not None:
             context.scene.hammerpp.fly_camera_active = False
+        if getattr(context, "area", None) is not None:
+            context.area.tag_redraw()
 
     def modal(self, context, event):
-        if event.type == "WINDOW_DEACTIVATE" or (event.type in {"Z", "ESC", "RIGHTMOUSE"} and event.value == "PRESS"):
+        if event.type == "WINDOW_DEACTIVATE" or (event.type in {"Z", "ESC", "RIGHTMOUSE", "MIDDLEMOUSE"} and event.value == "PRESS"):
             return self._finish(context)
 
         if event.type == "WHEELUPMOUSE":
