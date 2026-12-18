@@ -29,6 +29,10 @@ _CACHE_KEY = None
 _BATCHES_BY_CAT = {}
 _GPU_TEX_CACHE = {}
 
+# Camera-facing billboard sprites for Hammer editor point-entity helpers:
+# dict[img_ptr] -> (bpy.types.Image, np.ndarray of (N, 3) world centers, half_size)
+_HELPER_SPRITES = {}
+
 # Selection wireframe/tint cache
 _SEL_CACHE_KEY = None
 _SEL_TRI_BATCH = None
@@ -193,12 +197,13 @@ def invalidate_3d_cache():
 
 def clear_3d_cache():
     """Release all GPU batches, textures, and shaders cleanly on shutdown (0 memory leaks)."""
-    global _CACHE_KEY, _BATCHES_BY_CAT, _GPU_TEX_CACHE
+    global _CACHE_KEY, _BATCHES_BY_CAT, _GPU_TEX_CACHE, _HELPER_SPRITES
     global _SEL_CACHE_KEY, _SEL_TRI_BATCH, _SEL_LINE_BATCH
     global _SHADER_3D, _SHADER_SEL, _FALLBACK_TEX
     _CACHE_KEY = None
     _BATCHES_BY_CAT = {}
     _GPU_TEX_CACHE = {}
+    _HELPER_SPRITES = {}
     _SEL_CACHE_KEY = None
     _SEL_TRI_BATCH = None
     _SEL_LINE_BATCH = None
@@ -209,13 +214,14 @@ def clear_3d_cache():
 
 def _rebuild_3d_batches(scene):
     """Vectorized NumPy build of persistent VRAM GPUBatches grouped by (category, material)."""
-    global _BATCHES_BY_CAT
+    global _BATCHES_BY_CAT, _HELPER_SPRITES
 
     # Accumulate lists of numpy arrays per (cat, mat_name)
     pos_buckets = {}
     nor_buckets = {}
     uv_buckets = {}
     meta_buckets = {}
+    sprite_buckets = {}  # img_ptr -> [img, [center_xyz, ...], half_size]
 
     for obj in scene.objects:
         if obj.type != "MESH" or obj.data is None:
@@ -227,6 +233,18 @@ def _rebuild_3d_batches(scene):
         n_polys = len(mesh.polygons)
         if n_verts == 0 or n_polys == 0:
             continue
+
+        # Authentic Hammer++ camera-facing 2D billboard sprites for point-entity helpers (8-vert cube -> single billboard!)
+        if obj.get("source_is_editor_helper", False) and n_verts == 8 and n_polys == 6:
+            mat = mesh.materials[0] if len(mesh.materials) > 0 else None
+            img, _, _, _, _, _, _ = _get_material_image_and_props(mat)
+            if img is not None:
+                ptr = img.as_pointer()
+                if ptr not in sprite_buckets:
+                    sprite_buckets[ptr] = [img, [], 8.0]
+                loc = obj.matrix_world.translation
+                sprite_buckets[ptr][1].append((loc.x, loc.y, loc.z))
+                continue
 
         # Ensure loop triangles exist
         mesh.calc_loop_triangles()
@@ -346,6 +364,11 @@ def _rebuild_3d_batches(scene):
         new_by_cat.setdefault(cat, []).append(rec)
 
     _BATCHES_BY_CAT = new_by_cat
+    _HELPER_SPRITES = {
+        ptr: (img, np.array(centers, dtype=np.float32), hs)
+        for ptr, (img, centers, hs) in sprite_buckets.items()
+        if centers
+    }
 
 
 def _rebuild_selection_batches(selected_objs):
@@ -456,10 +479,44 @@ def _draw_hammerpp_3d_viewport():
     if getattr(st, "show_skybox_brushes", True):
         _draw_cat("SKYBOX", True, "NONE")
 
-    # Pass 2: Alpha-tested cutouts (chainlink fences, grates, tree foliage, editor sprites)
+    # Pass 2: Alpha-tested cutouts (chainlink fences, grates, tree foliage, editor 3D helpers + 2D billboards)
     _draw_cat("ALPHA_TEST", True, "NONE")
     if st.show_helpers:
         _draw_cat("HELPER", True, "NONE")
+        if _HELPER_SPRITES:
+            rot_m = r3d.view_rotation.to_matrix()
+            cam_r = np.array(rot_m.col[0], dtype=np.float32)
+            cam_u = np.array(rot_m.col[1], dtype=np.float32)
+            cam_f = np.array(rot_m.col[2], dtype=np.float32)
+            gpu.state.depth_test_set("LESS_EQUAL")
+            gpu.state.depth_mask_set(True)
+            gpu.state.blend_set("NONE")
+            gpu.state.face_culling_set("NONE")
+            for _ptr, (img, centers, hs) in _HELPER_SPRITES.items():
+                n = len(centers)
+                rx = cam_r * hs
+                uy = cam_u * hs
+                p0 = centers - rx - uy
+                p1 = centers + rx - uy
+                p2 = centers + rx + uy
+                p3 = centers - rx + uy
+                # 2 triangles per billboard: (p0, p1, p2), (p0, p2, p3)
+                b_pos = np.empty((n * 6, 3), dtype=np.float32)
+                b_pos[0::6] = p0
+                b_pos[1::6] = p1
+                b_pos[2::6] = p2
+                b_pos[3::6] = p0
+                b_pos[4::6] = p2
+                b_pos[5::6] = p3
+                b_nor = np.broadcast_to(cam_f, (n * 6, 3)).copy()
+                uv6 = np.array([[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]], dtype=np.float32)
+                b_uv = np.tile(uv6, (n, 1))
+                bb_batch = batch_for_shader(shader, "TRIS", {"pos": b_pos, "nor": b_nor, "uv": b_uv})
+                tex = _get_gpu_texture(img)
+                shader.uniform_sampler("u_tex", tex)
+                shader.uniform_float("u_params", (1.0, 1.0, 1.0, 1.0))  # Unlit + AlphaTest cutout
+                shader.uniform_float("u_flat_col", (1.0, 1.0, 1.0, 1.0))
+                bb_batch.draw(shader)
 
     # Pass 3: Translucent blended (water, overlays, ALL glass windows, toolbrushes)
     if getattr(st, "show_water", True):
