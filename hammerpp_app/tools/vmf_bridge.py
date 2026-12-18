@@ -363,6 +363,14 @@ def _create_point_entity_object(ent_blk, collection):
     obj["source_classname"] = cls
     obj["source_kv_json"] = json.dumps(kv)
     obj["source_connections_json"] = json.dumps(conns)
+    for ch in ent_block.children:
+        if ch.name == "editor":
+            vgid = ch.get_property("visgroupid")
+            if vgid:
+                try:
+                    obj["source_visgroup_id"] = int(vgid)
+                except Exception:
+                    pass
     return obj
 
 
@@ -481,13 +489,25 @@ def _import_vmf_into_scene_impl(context, vmf_path: str, loading_overlay):
             else:
                 _create_point_entity_object(blk, col)
         elif blk.name == "visgroups":
-            for vg in blk.children:
-                if vg.name == "visgroup":
-                    item = scene.hammerpp.visgroups.add()
-                    item.name = vg.get_property("name") or "VisGroup"
-                    item.visgroup_id = int(vg.get_property("visgroupid") or "0")
-                    item.visible = True
-                    item.is_auto = False
+            # Clear previous map's User VisGroups and recursively parse nested Hammer++ visgroup trees
+            vgs = scene.hammerpp.visgroups
+            for idx in range(len(vgs) - 1, -1, -1):
+                if not vgs[idx].is_auto:
+                    vgs.remove(idx)
+
+            def _add_vg_tree(parent_blk, parent_name: str):
+                for vg in parent_blk.children:
+                    if vg.name == "visgroup":
+                        item = vgs.add()
+                        item.name = vg.get_property("name") or "VisGroup"
+                        item.visgroup_id = int(vg.get_property("visgroupid") or "0")
+                        item.visible = True
+                        item.is_auto = False
+                        item.parent_group = parent_name
+                        item.expanded = True
+                        _add_vg_tree(vg, item.name)
+
+            _add_vg_tree(blk, "")
 
         elif blk.name == "cameras":
             cam_pos, cam_look = None, None

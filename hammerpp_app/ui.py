@@ -516,13 +516,31 @@ class HAMMERPP_PT_filter_control(bpy.types.Panel):
 
             _draw_tree("", 0)
         else:
-            count = 0
-            for vg in st.visgroups:
-                if not vg.is_auto:
-                    col.prop(vg, "visible", text=vg.name)
-                    count += 1
-            if count == 0:
+            # Authentic Hammer++ collapsible directory tree for User VisGroups too!
+            user_items = [vg for vg in st.visgroups if not vg.is_auto]
+            if not user_items:
                 col.label(text="(No User VisGroups)")
+            else:
+                by_parent = {}
+                for vg in user_items:
+                    by_parent.setdefault(vg.parent_group, []).append(vg)
+
+                def _draw_utree(parent_name, depth):
+                    for vg in by_parent.get(parent_name, []):
+                        has_kids = bool(by_parent.get(vg.name))
+                        r = col.row(align=True)
+                        if depth > 0:
+                            r.separator(factor=depth * 1.4)
+                        if has_kids:
+                            icon = "TRIA_DOWN" if vg.expanded else "TRIA_RIGHT"
+                            r.prop(vg, "expanded", text="", icon=icon, emboss=False)
+                        else:
+                            r.separator(factor=1.6)
+                        r.prop(vg, "visible", text=vg.name)
+                        if has_kids and vg.expanded:
+                            _draw_utree(vg.name, depth + 1)
+
+                _draw_utree("", 0)
 
         row = layout.row(align=True)
         row.operator("hammerpp.quickhide_unhide_all", text="Show")

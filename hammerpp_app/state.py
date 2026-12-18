@@ -15,15 +15,14 @@ def _on_visgroup_toggle(self, context):
     vis = self.visible
     st = context.scene.hammerpp
 
-    # Parent-group cascade: toggling any parent folder toggles all its children (classic Hammer CFilterControl tree)
-    if self.is_auto:
-        kids = [vg for vg in st.visgroups if vg.is_auto and vg.parent_group == self.name]
-        if kids:
-            for vg in kids:
-                if vg.visible != vis:
-                    vg.visible = vis
-            if want == "auto":
-                return
+    # Parent-group cascade: toggling any parent folder (Auto or User) toggles all its children!
+    kids = [vg for vg in st.visgroups if vg.is_auto == self.is_auto and vg.parent_group == self.name]
+    if kids:
+        for vg in kids:
+            if vg.visible != vis:
+                vg.visible = vis
+        if self.is_auto and want == "auto":
+            return
 
     # Material-level Auto VisGroups toggle our native 3D renderer passes directly (0ms instant!)
     if self.is_auto:
