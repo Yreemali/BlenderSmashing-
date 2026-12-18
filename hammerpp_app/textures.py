@@ -588,8 +588,8 @@ def _classify_simple_tool_material(key: str):
         return ("TEX_TOOL_SKYBOX", (0.42, 0.70, 0.94, 1.0), False, "SKYBOX")
     if "TRIGGER" in key:
         return ("TEX_TOOL_TRIGGER", (0.90, 0.46, 0.08, 0.42), True, "TRIGGER")
-    if "PLAYERCLIP" in key:
-        return ("TEX_TOOL_PLAYERCLIP", (0.90, 0.28, 0.60, 0.42), True, "P-CLIP")
+    if "PLAYERCLIP" in key or "PLAYER_CLIP" in key or "PLAYER_CLIMB" in key or "PLAYERCLIMB" in key:
+        return ("TEX_TOOL_PLAYERCLIP", (0.90, 0.14, 0.14, 0.45), True, "P-CLIP")
     if "NPCCLIP" in key or "NPC_CLIP" in key:
         return ("TEX_TOOL_NPCCLIP", (0.58, 0.24, 0.80, 0.42), True, "NPC CLIP")
     if "CLIP" in key:
