@@ -899,6 +899,47 @@ class HAMMERPP_OT_zoom_2d(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class HAMMERPP_OT_select_3d(bpy.types.Operator):
+    """Authentic Hammer++ 3D Viewport Raycast Selection (works with native GPU 3D renderer)."""
+    bl_idname = "hammerpp.select_3d"
+    bl_label = "3D Viewport Select"
+    bl_description = "Click an object in the 3D viewport to select it (Ctrl+Click to toggle multi-select)"
+
+    def invoke(self, context, event):
+        r3d = context.region_data
+        region = context.region
+        if r3d is None or region is None or r3d.view_perspective != "PERSP":
+            return {"PASS_THROUGH"}
+        st = context.scene.hammerpp
+        if st.active_tool != "SELECT":
+            return {"PASS_THROUGH"}
+
+        coord = (event.mouse_region_x, event.mouse_region_y)
+        origin = view3d_utils.region_2d_to_origin_3d(region, r3d, coord)
+        direction = view3d_utils.region_2d_to_vector_3d(region, r3d, coord).normalized()
+
+        depsgraph = context.view_layer.depsgraph
+        hit, _loc, _nor, _idx, hit_obj, _mat = context.scene.ray_cast(depsgraph, origin, direction)
+
+        if not event.ctrl:
+            for o in context.view_layer.objects:
+                if o.select_get():
+                    o.select_set(False)
+
+        if hit and hit_obj is not None:
+            if event.ctrl and hit_obj.select_get():
+                hit_obj.select_set(False)
+            else:
+                hit_obj.select_set(True)
+                context.view_layer.objects.active = hit_obj
+
+        if context.screen:
+            for a in context.screen.areas:
+                if a.type == "VIEW_3D":
+                    a.tag_redraw()
+        return {"FINISHED"}
+
+
 class HAMMERPP_OT_noop(bpy.types.Operator):
     """Absorb Blender-only shortcuts (Tab, G, R, N, T) so they never leak into Hammer++."""
     bl_idname = "hammerpp.noop"
@@ -928,6 +969,7 @@ CLASSES = (
     HAMMERPP_OT_paste_selected,
     HAMMERPP_OT_select_all,
     HAMMERPP_OT_zoom_2d,
+    HAMMERPP_OT_select_3d,
     HAMMERPP_OT_noop,
 )
 

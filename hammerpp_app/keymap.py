@@ -155,9 +155,11 @@ def _bind_hammerpp_viewport_keys(km):
     kmi_mag_out.properties.zoom_out = True
     _ADDON_KEYMAPS.append((km, kmi_mag_out))
 
-    # 6. SDK 2013 2D Selection (Click + Ctrl+Click + PageUp/PageDown) & 3D Entity Helper Selection
+    # 6. SDK 2013 2D Selection (Click + Ctrl+Click + PageUp/PageDown) & 3D Raycast Selection
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.select_2d", "LEFTMOUSE", "CLICK")))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.select_2d", "LEFTMOUSE", "CLICK", ctrl=True)))
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.select_3d", "LEFTMOUSE", "CLICK")))
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.select_3d", "LEFTMOUSE", "CLICK", ctrl=True)))
     kmi_pu = km.keymap_items.new("hammerpp.cycle_2d_selection", "PAGE_UP", "PRESS")
     kmi_pu.properties.step = -1
     _ADDON_KEYMAPS.append((km, kmi_pu))

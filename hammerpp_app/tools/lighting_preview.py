@@ -477,66 +477,16 @@ def apply_3d_viewport_mode(context, mode: str = None):
         if r3d is None or r3d.view_perspective != "PERSP":
             continue
         if mode == "WIREFRAME":
+            space.show_object_viewport_mesh = True
             space.shading.type = "WIREFRAME"
-        elif mode == "FLAT":
+        elif mode in ("FLAT", "TEXTURED", "SHADED", "SHADED_ALPHA"):
+            # Native Hammer++ 4-pass OpenGL/GLSL 3D renderer (real alpha windows/water/fences, matte Source shading, 200+ FPS)
+            space.show_object_viewport_mesh = False
             space.shading.type = "SOLID"
-            space.shading.light = "FLAT"
-            space.shading.color_type = "MATERIAL"
-        elif mode == "TEXTURED":
-            space.shading.type = "SOLID"
-            space.shading.light = "FLAT"
-            space.shading.color_type = "TEXTURE"
-            space.shading.show_backface_culling = True
-        elif mode == "SHADED":
-            # Authentic Hammer++ 3D Shaded Textured Polygons (crisp matte shading, pure black sky, zero Blender sheen)
-            space.shading.type = "SOLID"
-            space.shading.light = "STUDIO"
-            space.shading.color_type = "TEXTURE"
-            space.shading.show_backface_culling = True
-            if hasattr(space.shading, "show_specular_highlight"):
-                space.shading.show_specular_highlight = False
-            if hasattr(space.shading, "show_cavity"):
-                space.shading.show_cavity = False
-            if hasattr(space.shading, "show_shadows"):
-                space.shading.show_shadows = False
-            if hasattr(space.shading, "show_object_outline"):
-                space.shading.show_object_outline = False
             space.shading.background_type = "VIEWPORT"
             space.shading.background_color = (0.0, 0.0, 0.0)
-        elif mode == "SHADED_ALPHA":
-            # Real GPU alpha mode (glass, fences, grates, water, foliage, toolbrushes)
-            # Use a clean neutral scene World (never missing forest.exr -> zero magenta!) + disable heavy EEVEE passes
-            if scene.world is None:
-                scene.world = bpy.data.worlds.new("HammerPP_World")
-            w = scene.world
-            w.use_nodes = True
-            nt = w.node_tree
-            nt.nodes.clear()
-            bg = nt.nodes.new("ShaderNodeBackground")
-            bg.inputs["Color"].default_value = (0.78, 0.82, 0.88, 1.0)
-            bg.inputs["Strength"].default_value = 1.15
-            wout = nt.nodes.new("ShaderNodeOutputWorld")
-            nt.links.new(bg.outputs["Background"], wout.inputs["Surface"])
-            if hasattr(scene, "eevee"):
-                ee = scene.eevee
-                if hasattr(ee, "use_shadows"):
-                    ee.use_shadows = False
-                if hasattr(ee, "use_raytracing"):
-                    ee.use_raytracing = False
-                if hasattr(ee, "taa_samples"):
-                    ee.taa_samples = 1
-            space.shading.type = "MATERIAL"
-            if hasattr(space.shading, "use_scene_lights"):
-                space.shading.use_scene_lights = False
-            if hasattr(space.shading, "use_scene_world"):
-                space.shading.use_scene_world = True
-            sync_tool_and_nodraw_materials(
-                hide_nodraw=not st.show_nodraw_brushes,
-                hide_tools=not st.show_toolbrushes,
-                hide_skybox=not getattr(st, "show_skybox_brushes", True),
-                hide_water=not getattr(st, "show_water", True),
-            )
         elif mode == "LIGHTING_PREVIEW":
+            space.show_object_viewport_mesh = True
             space.shading.type = "RENDERED"
             if hasattr(space.shading, "use_scene_lights_render"):
                 space.shading.use_scene_lights_render = True

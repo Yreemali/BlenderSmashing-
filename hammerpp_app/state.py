@@ -39,8 +39,9 @@ def _on_visgroup_toggle(self, context):
                 match = True
         if match:
             obj.hide_viewport = not vis
-    from .viewport import gpu_2d_renderer
+    from .viewport import gpu_2d_renderer, gpu_3d_renderer
     gpu_2d_renderer.invalidate_2d_wire_cache()
+    gpu_3d_renderer.invalidate_3d_cache()
 
 
 _TOOL_MAT_TOKENS = (
@@ -94,8 +95,9 @@ def _on_display_filter_change(self, context):
     except Exception:
         pass
 
-    from .viewport import gpu_2d_renderer
+    from .viewport import gpu_2d_renderer, gpu_3d_renderer
     gpu_2d_renderer.invalidate_2d_wire_cache()
+    gpu_3d_renderer.invalidate_3d_cache()
     screen = getattr(context, "screen", None)
     if screen:
         for area in screen.areas:
@@ -152,8 +154,9 @@ def _on_lighting_option_change(self, context):
 
 
 def _on_gpu_2d_toggle(self, context):
-    from .viewport import gpu_2d_renderer
+    from .viewport import gpu_2d_renderer, gpu_3d_renderer
     gpu_2d_renderer.invalidate_2d_wire_cache()
+    gpu_3d_renderer.invalidate_3d_cache()
     gpu_2d_renderer.apply_gpu_2d_viewport_flags(getattr(context, "screen", None), self.gpu_2d_batched)
 
 

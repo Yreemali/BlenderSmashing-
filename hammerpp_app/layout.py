@@ -34,7 +34,8 @@ def _configure_view3d_area(win, area, role: str):
 
         r3d = space.region_3d
         if role == "3D":
-            # Authentic Hammer++ "3D Textured Shaded": pure black sky, crisp matte Source shading (zero Blender plastic sheen)
+            # Native Hammer++ 4-pass OpenGL/GLSL 3D renderer draws all meshes (disable Blender's Workbench mesh pass!)
+            space.show_object_viewport_mesh = False
             space.shading.type = "SOLID"
             space.shading.light = "STUDIO"
             space.shading.color_type = "TEXTURE"

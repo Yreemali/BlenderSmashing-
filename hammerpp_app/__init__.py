@@ -11,7 +11,7 @@ if os.path.isdir(_SOURCE_CORE_BUILD) and _SOURCE_CORE_BUILD not in sys.path:
     sys.path.insert(0, _SOURCE_CORE_BUILD)
 
 from . import state, theme, layout, ui, keymap
-from .viewport import grid2d, gpu_2d_renderer
+from .viewport import grid2d, gpu_2d_renderer, gpu_3d_renderer
 from .tools import editing_tools, face_edit_and_clip, interactive_tools, hammer_controls, toolbar_ops, sdk2013_ops, priority_b_ops, final_polish_ops, lighting_preview
 from .diagnostics import tools as diag_tools
 
@@ -118,6 +118,7 @@ def register():
     diag_tools.register()
     ui.register()
     gpu_2d_renderer.register()
+    gpu_3d_renderer.register()
     grid2d.register()
     keymap.register()
     if not bpy.app.background:
@@ -132,6 +133,7 @@ def _atexit_cleanup():
     try:
         grid2d.clear_all_gpu_caches()
         gpu_2d_renderer.clear_all_gpu_caches()
+        gpu_3d_renderer.clear_3d_cache()
         gc.collect()
     except Exception:
         pass
@@ -143,6 +145,7 @@ atexit.register(_atexit_cleanup)
 def unregister():
     keymap.unregister()
     grid2d.unregister()
+    gpu_3d_renderer.unregister()
     gpu_2d_renderer.unregister()
     ui.unregister()
     diag_tools.unregister()

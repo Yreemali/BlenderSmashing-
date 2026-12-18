@@ -472,8 +472,9 @@ def import_vmf_into_scene(context, vmf_path: str):
         _build_merged_brushes_object(sols, f"world_chunk_{cx}_{cy}", col, "worldspawn", 0)
 
     try:
-        from ..viewport import gpu_2d_renderer
+        from ..viewport import gpu_2d_renderer, gpu_3d_renderer
         gpu_2d_renderer.invalidate_2d_wire_cache()
+        gpu_3d_renderer.invalidate_3d_cache()
     except Exception:
         pass
     try:
