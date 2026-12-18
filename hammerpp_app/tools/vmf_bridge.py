@@ -333,12 +333,23 @@ def _create_point_entity_object(ent_blk, collection):
 def import_vmf_into_scene(context, vmf_path: str):
     if sc is None:
         raise RuntimeError("_source_core C++20 module not loaded")
+    from ..viewport import loading_overlay
+    loading_overlay.begin_loading("Reading Chunks...")
+    try:
+        return _import_vmf_into_scene_impl(context, vmf_path, loading_overlay)
+    finally:
+        loading_overlay.end_loading()
+
+
+def _import_vmf_into_scene_impl(context, vmf_path: str, loading_overlay):
     # Also mount map directory, its parent, and any matching .bsp pakfile (lump 40) for packed map textures & models
     map_dir = os.path.dirname(os.path.abspath(vmf_path))
     textures.mount_extra_dir(map_dir)
     textures.mount_extra_dir(os.path.dirname(map_dir))
+    loading_overlay.update_loading(4.0, "Mounting BSP / VPK Assets...", force=True)
     textures.mount_bsp_pakfile_for_vmf(vmf_path)
 
+    loading_overlay.update_loading(10.0, "Reading Chunks...", force=True)
     doc = sc.VmfDocument.load_file(vmf_path)
     scene = context.scene
     col = scene.collection
@@ -368,12 +379,17 @@ def import_vmf_into_scene(context, vmf_path: str):
     world_chunks = {}  # (cx, cy) -> list of BrushSolid
 
     # Populate world solids & displacements
-    for blk in doc.blocks:
+    total_blocks = max(1, len(doc.blocks))
+    for blk_idx, blk in enumerate(doc.blocks):
         if blk.name == "world":
             sky = blk.get_property("skyname")
             if sky:
                 scene.hammerpp.skyname = sky
-            for ch in blk.children:
+            world_ch = [c for c in blk.children if c.name == "solid"]
+            n_w = max(1, len(world_ch))
+            for wi, ch in enumerate(world_ch):
+                if (wi & 63) == 0:
+                    loading_overlay.update_loading(12.0 + 38.0 * (wi / n_w), "Reading Chunks...")
                 if ch.name == "solid":
                     solid = sc.BrushSolid.from_vmf(ch)
                     side_blks = [c for c in ch.children if c.name == "side"]
@@ -412,6 +428,8 @@ def import_vmf_into_scene(context, vmf_path: str):
                     else:
                         _build_brush_object(solid, f"world_solid_{solid.id}", col)
         elif blk.name == "entity":
+            if (blk_idx & 31) == 0:
+                loading_overlay.update_loading(50.0 + 35.0 * (blk_idx / total_blocks), "Loading Entities & Models...")
             solid_children = [c for c in blk.children if c.name == "solid"]
             if solid_children:
                 cls = blk.get_property("classname") or "func_detail"
@@ -468,8 +486,12 @@ def import_vmf_into_scene(context, vmf_path: str):
                     pass
 
     # Emit spatial world chunks (if large map)
-    for (cx, cy), sols in world_chunks.items():
+    n_chunks = max(1, len(world_chunks))
+    for ci, ((cx, cy), sols) in enumerate(world_chunks.items()):
+        loading_overlay.update_loading(85.0 + 10.0 * (ci / n_chunks), "Building World Chunks...")
         _build_merged_brushes_object(sols, f"world_chunk_{cx}_{cy}", col, "worldspawn", 0)
+
+    loading_overlay.update_loading(96.0, "Building GPU Batches...", force=True)
 
     try:
         from ..viewport import gpu_2d_renderer, gpu_3d_renderer

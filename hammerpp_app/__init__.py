@@ -11,7 +11,7 @@ if os.path.isdir(_SOURCE_CORE_BUILD) and _SOURCE_CORE_BUILD not in sys.path:
     sys.path.insert(0, _SOURCE_CORE_BUILD)
 
 from . import state, theme, layout, ui, keymap
-from .viewport import grid2d, gpu_2d_renderer, gpu_3d_renderer
+from .viewport import grid2d, gpu_2d_renderer, gpu_3d_renderer, loading_overlay
 from .tools import editing_tools, face_edit_and_clip, interactive_tools, hammer_controls, toolbar_ops, sdk2013_ops, priority_b_ops, final_polish_ops, lighting_preview
 from .diagnostics import tools as diag_tools
 
@@ -119,6 +119,7 @@ def register():
     ui.register()
     gpu_2d_renderer.register()
     gpu_3d_renderer.register()
+    loading_overlay.register()
     grid2d.register()
     keymap.register()
     if not bpy.app.background:
@@ -145,6 +146,7 @@ atexit.register(_atexit_cleanup)
 def unregister():
     keymap.unregister()
     grid2d.unregister()
+    loading_overlay.unregister()
     gpu_3d_renderer.unregister()
     gpu_2d_renderer.unregister()
     ui.unregister()
