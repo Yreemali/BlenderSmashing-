@@ -287,6 +287,7 @@ def register():
     _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.open_vmf", "O", "PRESS", ctrl=True)))
     _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.save_vmf", "S", "PRESS", ctrl=True)))
     _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.save_vmf_as", "S", "PRESS", ctrl=True, shift=True)))
+    _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("hammerpp.command_palette", "K", "PRESS", ctrl=True)))
     _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("ed.undo", "Z", "PRESS", ctrl=True)))
     _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("ed.redo", "Y", "PRESS", ctrl=True)))
     _ADDON_KEYMAPS.append((km_win, km_win.keymap_items.new("ed.redo", "Z", "PRESS", ctrl=True, shift=True)))

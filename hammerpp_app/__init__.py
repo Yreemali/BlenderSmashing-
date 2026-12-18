@@ -12,7 +12,7 @@ if os.path.isdir(_SOURCE_CORE_BUILD) and _SOURCE_CORE_BUILD not in sys.path:
 
 from . import state, theme, layout, ui, keymap
 from .viewport import grid2d, gpu_2d_renderer, gpu_3d_renderer, loading_overlay
-from .tools import editing_tools, face_edit_and_clip, interactive_tools, hammer_controls, toolbar_ops, sdk2013_ops, priority_b_ops, final_polish_ops, lighting_preview
+from .tools import editing_tools, face_edit_and_clip, interactive_tools, hammer_controls, toolbar_ops, sdk2013_ops, priority_b_ops, final_polish_ops, lighting_preview, nextgen_browsers, nextgen_brushes
 from .diagnostics import tools as diag_tools
 
 try:
@@ -115,6 +115,8 @@ def register():
     priority_b_ops.register()
     final_polish_ops.register()
     lighting_preview.register()
+    nextgen_browsers.register()
+    nextgen_brushes.register()
     diag_tools.register()
     ui.register()
     gpu_2d_renderer.register()
@@ -151,6 +153,8 @@ def unregister():
     gpu_2d_renderer.unregister()
     ui.unregister()
     diag_tools.unregister()
+    nextgen_brushes.unregister()
+    nextgen_browsers.unregister()
     lighting_preview.unregister()
     final_polish_ops.unregister()
     priority_b_ops.unregister()

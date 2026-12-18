@@ -116,6 +116,35 @@ def _draw_loading_overlay():
         gpu.state.blend_set("NONE")
         gpu.state.line_width_set(1.0)
 
+    # 2. Live Map Metrics / Optimization Heatmap HUD badge (top-right of 3D viewport when Heatmap is active)
+    if scn is not None and hasattr(scn, "hammerpp") and getattr(scn.hammerpp, "show_heatmap", False):
+        from . import gpu_3d_renderer
+        m = gpu_3d_renderer.get_map_metrics()
+        if m:
+            lines = [
+                "OPTIMIZATION HEATMAP",
+                f"Brushes: {m.get('brushes', 0)}  |  Props: {m.get('props', 0)}",
+                f"Entities: {m.get('entities', 0)}  |  Disps: {m.get('disps', 0)}",
+                f"Lights: {m.get('lights', 0)}  |  I/O Links: {m.get('io_links', 0)}",
+                f"Materials: {m.get('materials', 0)}  |  Tris: {m.get('triangles', 0):,}",
+            ]
+            bw, bh = 250.0, 96.0
+            bx0, by0 = rw - bw - 12.0, rh - bh - 12.0
+            sh = gpu.shader.from_builtin("UNIFORM_COLOR")
+            gpu.state.blend_set("ALPHA")
+            sh.bind()
+            _draw_rect(sh, bx0, by0, bx0 + bw, by0 + bh, (0.08, 0.08, 0.09, 0.86))
+            _draw_outline(sh, bx0, by0, bx0 + bw, by0 + bh, (0.95, 0.65, 0.15, 0.9))
+            gpu.state.blend_set("NONE")
+            blf.size(0, 11)
+            for idx, txt in enumerate(lines):
+                if idx == 0:
+                    blf.color(0, 1.0, 0.78, 0.22, 1.0)
+                else:
+                    blf.color(0, 0.90, 0.92, 0.94, 1.0)
+                blf.position(0, bx0 + 10.0, by0 + bh - 18.0 - idx * 16.0, 0.0)
+                blf.draw(0, txt)
+
     if not _ACTIVE:
         return
 

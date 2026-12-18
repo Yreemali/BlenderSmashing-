@@ -96,6 +96,7 @@ class HAMMERPP_OT_run_map(bpy.types.Operator):
     run_vbsp: bpy.props.BoolProperty(name="Run VBSP", default=True)
     run_vvis: bpy.props.BoolProperty(name="Run VVIS", default=True)
     run_vrad: bpy.props.BoolProperty(name="Run VRAD", default=True)
+    auto_pack: bpy.props.BoolProperty(name="Auto-Pack Custom Assets into BSP (LUMP 40)", default=True)
     run_game: bpy.props.BoolProperty(name="Launch Map in Garry's Mod after compile", default=False)
     show_log_when_done: bpy.props.BoolProperty(name="Show Compile Log Window", default=True)
 
@@ -150,6 +151,7 @@ class HAMMERPP_OT_run_map(bpy.types.Operator):
         st.last_compile_log = f"Compiling {vmf_path}...\n"
         show_popup = self.show_log_when_done
         launch_game = self.run_game
+        do_autopack = self.auto_pack
         state_box = {"idx": 0, "proc": None, "logs": [], "leaked": False}
 
         def _redraw_all():
@@ -171,6 +173,15 @@ class HAMMERPP_OT_run_map(bpy.types.Operator):
                     else:
                         bsp_path = os.path.splitext(vmf_path)[0] + ".bsp"
                         map_name = os.path.splitext(os.path.basename(vmf_path))[0]
+                        if do_autopack and os.path.isfile(bsp_path):
+                            try:
+                                from ..tools import bsp_autopacker
+                                pack_msg = bsp_autopacker.auto_pack_bsp(vmf_path, bsp_path)
+                                state_box["logs"].append(f"=== AUTO-PACKER ===\n{pack_msg}")
+                                scene_st.last_compile_log = "\n".join(state_box["logs"])
+                            except Exception as exc:
+                                state_box["logs"].append(f"Auto-Pack failed: {exc}")
+                                scene_st.last_compile_log = "\n".join(state_box["logs"])
                         scene_st.compile_status = f"Compile OK: {map_name}.bsp"
                         if launch_game and os.path.isfile(bsp_path):
                             import shutil

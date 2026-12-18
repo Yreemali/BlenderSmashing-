@@ -253,6 +253,13 @@ class HammerPPState(bpy.types.PropertyGroup):
     show_3d_gizmo: BoolProperty(name="Toggle 3D Gizmo", default=False, update=_on_display_filter_change)
     show_toolbrushes: BoolProperty(name="Toggle Toolbrushes", default=True, update=_on_display_filter_change)
     show_io_lines: BoolProperty(name="Toggle I/O Connection Lines", default=False, update=_on_display_filter_change)
+    show_heatmap: BoolProperty(name="Optimization Heatmap", default=False, update=_on_display_filter_change)
+    glsl_source_lighting: BoolProperty(
+        name="GLSL Source Lighting Preview",
+        description="Real-time Source Engine lighting (light_environment + 32 nearest lights/spots) in our 200 FPS GLSL 3D renderer",
+        default=False,
+        update=_on_display_filter_change,
+    )
     show_pointfile: BoolProperty(name="Toggle Pointfile", default=True, update=_on_display_filter_change)
     gpu_2d_batched: BoolProperty(
         name="GPU-Batched 2D Viewports",

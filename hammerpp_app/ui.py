@@ -56,6 +56,7 @@ class HAMMERPP_MT_map(bpy.types.Menu):
         layout.operator("hammerpp.goto_coordinates", text="Go to Coordinates...")
         layout.separator()
         layout.operator("hammerpp.load_pointfile", text="Load Pointfile (.lin)")
+        layout.operator("hammerpp.smart_leak_finder", text="Auto-Seal / Smart Leak Finder...", icon="ZOOM_IN")
         layout.operator("hammerpp.unload_pointfile", text="Unload Pointfile")
         layout.separator()
         layout.operator("hammerpp.map_properties", text="Map Properties (worldspawn)")
@@ -103,9 +104,13 @@ class HAMMERPP_MT_tools(bpy.types.Menu):
         layout.separator()
         layout.operator("hammerpp.disp_create", text="Create Displacement...")
         layout.operator("hammerpp.disp_noise", text="Displacement Noise...")
+        layout.operator("hammerpp.disp_sculpt_3d", text="3D Displacement Sculpt Brush", icon="SCULPTMODE_HLT")
         layout.separator()
         layout.operator("hammerpp.create_box_brush", text="Create Block Brush")
-        layout.operator("hammerpp.model_browser", text="Model Browser...")
+        layout.operator("hammerpp.prop_scatter_brush", text="Smart Prop Scatter Brush...", icon="PARTICLES")
+        layout.operator("hammerpp.visual_texture_browser", text="Visual Texture Browser...", icon="TEXTURE")
+        layout.operator("hammerpp.visual_model_browser", text="3D Model Browser (.mdl)...", icon="MESH_DATA")
+        layout.operator("hammerpp.command_palette", text="Command Palette (Ctrl+K)", icon="VIEWZOOM")
         layout.operator("hammerpp.options_dialog", text="Options...")
 
 
@@ -125,7 +130,9 @@ class HAMMERPP_MT_lighting(bpy.types.Menu):
     def draw(self, context):
         layout = self.layout
         st = context.scene.hammerpp
-        layout.operator("hammerpp.toggle_lighting_preview", text="Toggle 3D Lighting Preview (F5)", icon="SHADING_RENDERED")
+        layout.prop(st, "glsl_source_lighting", text="Real-Time GLSL Source Lighting (Fast)")
+        layout.separator()
+        layout.operator("hammerpp.toggle_lighting_preview", text="Toggle EEVEE 3D Lighting Preview (F5)", icon="SHADING_RENDERED")
         layout.operator("hammerpp.open_ingame_preview_window", text="Open In-Game Preview Window (F6)", icon="WINDOW")
         layout.operator("hammerpp.rebuild_lighting_preview", text="Rebuild Lighting Preview", icon="FILE_REFRESH")
         layout.separator()
@@ -232,6 +239,7 @@ def draw_hammerpp_topbar(self, context):
         tb.prop(st, "viewport_3d_mode", text="")
         tb.operator("hammerpp.open_ingame_preview_window", text="Preview (F6)", icon="WINDOW")
         tb.separator()
+        tb.operator("hammerpp.command_palette", text="Ctrl+K", icon="VIEWZOOM")
         tb.operator("hammerpp.check_problems", text="Alt+P", icon="CHECKMARK")
         tb.operator("hammerpp.run_map", text="Run Map (F9)", icon="PLAY")
         tb.operator("hammerpp.show_compile_log", text="", icon="CONSOLE")
@@ -454,7 +462,7 @@ class HAMMERPP_PT_texture_group(bpy.types.Panel):
             box.label(text="[Tex]")
         right = row.column(align=True)
         right.label(text="512x512")
-        right.operator("hammerpp.texture_browse", text="Browse...")
+        right.operator("hammerpp.visual_texture_browser", text="Browse...")
         right.operator("hammerpp.texture_replace", text="Replace...")
 
 
@@ -512,6 +520,10 @@ class HAMMERPP_PT_display_filters(bpy.types.Panel):
         col.prop(st, "show_water", text="Show Water")
         col.prop(st, "show_helpers", text="Show Helpers & Sprites")
         col.prop(st, "disp_draw_3d", text="Show Displacements")
+        col.separator()
+        col.prop(st, "glsl_source_lighting", text="GLSL Source Lighting")
+        col.prop(st, "show_io_lines", text="3D I/O Connection Curves")
+        col.prop(st, "show_heatmap", text="Optimization Heatmap + HUD")
 
 
 class HAMMERPP_PT_new_objects(bpy.types.Panel):
