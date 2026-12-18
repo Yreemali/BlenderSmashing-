@@ -147,6 +147,14 @@ _RU_STRINGS = {
     "Next": "След.",
     "Auto-Patch Active": "Залатать активную",
     "Open Gap List...": "Открыть список щелей...",
+    "Quick-Fix Selected:": "Быстрое исправление:",
+    "Quick-Fix Selected (All)": "Исправить всё выделенное",
+    "Close Gaps (Selected)": "Закрыть щели (выделенные)",
+    "Patch Gaps on Selected": "Залатать щели на выделенных",
+    "Snap 1 HU": "На сетку 1 HU",
+    "Snap Grid": "На активную сетку",
+    "Repair Invalid Brushes": "Починить кривые браши",
+    "Auto-NODRAW Hidden Faces": "Авто-NODRAW скрытых граней",
     "Map Properties (worldspawn)": "Свойства карты (worldspawn)",
 
     # View Menu

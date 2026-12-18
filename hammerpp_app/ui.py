@@ -112,6 +112,7 @@ class HAMMERPP_MT_tools(bpy.types.Menu):
         layout.operator("hammerpp.visual_texture_browser", text="Visual Texture Browser...", icon="TEXTURE")
         layout.operator("hammerpp.visual_model_browser", text="3D Model Browser (.mdl)...", icon="MESH_DATA")
         layout.operator("hammerpp.command_palette", text="Command Palette (Ctrl+K)", icon="VIEWZOOM")
+        layout.operator("hammerpp.quick_fix_selected", text="Quick-Fix Selected (All)", icon="TOOL_SETTINGS")
         layout.operator("hammerpp.options_dialog", text="Options...")
 
 
@@ -176,6 +177,8 @@ class HAMMERPP_MT_context_menu(bpy.types.Menu):
             layout.operator("hammerpp.move_to_world", text="Move to World   (Ctrl+Shift+W)", icon="UNLINKED")
             layout.separator()
             layout.operator("hammerpp.snap_vertices_to_grid", text="Snap to Grid", icon="SNAP_GRID")
+            layout.operator("hammerpp.quick_fix_selected", text="Quick-Fix Selected (All)", icon="TOOL_SETTINGS")
+            layout.operator("hammerpp.quick_fix_close_gaps", text="Close Gaps (Selected)", icon="MOD_BUILD")
             layout.operator("hammerpp.transform_dialog", text="Transform...   (Ctrl+M)", icon="ORIENTATION_GIMBAL")
             op_ce = layout.operator("hammerpp.center_views_on_selection", text="Center Views on Selection   (Ctrl+E)", icon="PIVOT_CURSOR")
             op_ce.mode_3d = False
@@ -671,6 +674,34 @@ class HAMMERPP_PT_gap_finder(bpy.types.Panel):
             layout.operator("hammerpp.gap_finder_dialog", text="Open Gap List...", icon="PREFERENCES")
 
 
+class HAMMERPP_PT_quick_fix(bpy.types.Panel):
+    bl_label = "Quick-Fix Selected:"
+    bl_idname = "HAMMERPP_PT_quick_fix"
+    bl_space_type = "PROPERTIES"
+    bl_region_type = "WINDOW"
+    bl_options = {"DEFAULT_CLOSED"}
+    bl_order = 6
+
+    @classmethod
+    def poll(cls, context):
+        return context.area is not None and context.area.height > 80 and context.area.width >= 140
+
+    def draw(self, context):
+        layout = self.layout
+        col = layout.column(align=True)
+        col.operator("hammerpp.quick_fix_selected", text="Quick-Fix Selected (All)", icon="TOOL_SETTINGS")
+        col.separator()
+        col.operator("hammerpp.quick_fix_close_gaps", text="Close Gaps (Selected)", icon="MOD_BUILD")
+        col.operator("hammerpp.quick_fix_patch_selected_gaps", text="Patch Gaps on Selected", icon="MESH_CUBE")
+        row = col.row(align=True)
+        op_int = row.operator("hammerpp.quick_fix_snap_grid", text="Snap 1 HU", icon="SNAP_ON")
+        op_int.use_active_grid = False
+        op_grd = row.operator("hammerpp.quick_fix_snap_grid", text="Snap Grid", icon="SNAP_GRID")
+        op_grd.use_active_grid = True
+        col.operator("hammerpp.quick_fix_invalid", text="Repair Invalid Brushes", icon="CHECKMARK")
+        col.operator("hammerpp.quick_fix_nodraw_hidden", text="Auto-NODRAW Hidden Faces", icon="HIDE_ON")
+
+
 # ==================== BOTTOM STATUS BAR ====================
 
 def draw_hammerpp_statusbar(self, context):
@@ -817,6 +848,7 @@ CLASSES = (
     HAMMERPP_PT_display_filters,
     HAMMERPP_PT_new_objects,
     HAMMERPP_PT_gap_finder,
+    HAMMERPP_PT_quick_fix,
     HAMMERPP_OT_grid_smaller,
     HAMMERPP_OT_grid_larger,
     HAMMERPP_OT_set_tool,
