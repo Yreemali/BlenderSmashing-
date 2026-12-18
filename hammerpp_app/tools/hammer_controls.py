@@ -192,15 +192,17 @@ class HAMMERPP_OT_mmb_pan_2d(bpy.types.Operator):
         if r3d is None:
             return {"PASS_THROUGH"}
         if r3d.view_perspective == "PERSP":
-            # Authentic Hammer++: MMB in 3D toggles center-locked FPS crosshair fly-camera!
-            return bpy.ops.hammerpp.fly_camera("INVOKE_DEFAULT")
+            # Authentic Hammer++: hold MMB in 3D for center-locked FPS crosshair look, release MMB to exit!
+            return bpy.ops.hammerpp.fly_camera("INVOKE_DEFAULT", hold_mmb=True)
         return bpy.ops.view3d.move("INVOKE_DEFAULT")
 
 
 class HAMMERPP_OT_fly_camera(bpy.types.Operator):
-    """Authentic Hammer++ 3D Fly Camera (Z): center-locked mouse-look + WASD + Space/Ctrl + Shift."""
+    """Authentic Hammer++ 3D Fly Camera (Z toggle / MMB hold): center-locked crosshair look + WASD."""
     bl_idname = "hammerpp.fly_camera"
     bl_label = "Hammer++ 3D Fly Camera (Z)"
+
+    hold_mmb: bpy.props.BoolProperty(default=False)
 
     def invoke(self, context, event):
         r3d = context.region_data
@@ -276,7 +278,9 @@ class HAMMERPP_OT_fly_camera(bpy.types.Operator):
             context.area.tag_redraw()
 
     def modal(self, context, event):
-        if event.type == "WINDOW_DEACTIVATE" or (event.type in {"Z", "ESC", "RIGHTMOUSE", "MIDDLEMOUSE"} and event.value == "PRESS"):
+        if self.hold_mmb and event.type == "MIDDLEMOUSE" and event.value == "RELEASE":
+            return self._finish(context)
+        if event.type == "WINDOW_DEACTIVATE" or (event.type in {"Z", "ESC", "RIGHTMOUSE"} and event.value == "PRESS"):
             return self._finish(context)
 
         if event.type == "WHEELUPMOUSE":
