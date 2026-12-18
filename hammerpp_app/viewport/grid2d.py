@@ -121,11 +121,28 @@ def _get_cached_entity_helper_batches(scene, shader):
             continue
         p = obj.location
         cls = (obj.get("source_classname", "") or "").lower()
-        if cls == "light_spot":
-            lines_light.extend(_octahedron_lines((p.x, p.y, p.z), 7.0))
-            lines_light.extend(_spot_cone_lines((p.x, p.y, p.z), 0.0, 0.7))
-        elif cls.startswith("light"):
-            lines_light.extend(_octahedron_lines((p.x, p.y, p.z), 8.0))
+        if cls in ("light_spot", "light_environment"):
+            # Authentic Hammer++: draw real directional cone/arrow using entity's actual angles & pitch!
+            import json as _json
+            try:
+                kv = _json.loads(obj.get("source_kv_json", "{}"))
+            except Exception:
+                kv = {}
+            ang_p = (kv.get("angles", "0 0 0") or "0 0 0").split()
+            try:
+                pitch_deg = float(kv.get("pitch", "") or (ang_p[0] if len(ang_p) >= 1 else "0"))
+                yaw_deg = float(ang_p[1]) if len(ang_p) >= 2 else 0.0
+            except Exception:
+                pitch_deg, yaw_deg = -45.0, 0.0
+            pr, yr = math.radians(pitch_deg), math.radians(yaw_deg)
+            dx = math.cos(pr) * math.cos(yr)
+            dy = math.cos(pr) * math.sin(yr)
+            dz = math.sin(pr)
+            if cls == "light_spot":
+                lines_light.extend(_spot_cone_lines((p.x, p.y, p.z), yr, -pr, length=38.0, rad=14.0))
+            else:
+                # Sun direction arrow for light_environment
+                lines_light.extend([(p.x, p.y, p.z), (p.x + dx * 48.0, p.y + dy * 48.0, p.z + dz * 48.0)])
         elif cls.startswith("info_node"):
             node_points.append((p.x, p.y, p.z))
 

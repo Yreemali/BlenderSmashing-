@@ -376,8 +376,15 @@ def _rebuild_3d_batches(scene):
             except Exception:
                 pass
 
-        # Collect Source Engine lights for real-time GLSL Source Lighting!
+        # Collect Source Engine lights for real-time GLSL Source Lighting + Valve lightbulb/sun billboard sprites!
         if cls_l == "light_environment" and kv:
+            from .. import textures as _tex
+            l_img, _, _, _ = _tex._try_load_real_vtf_image("editor/light_env")
+            if l_img is not None:
+                ptr = l_img.as_pointer()
+                if ptr not in sprite_buckets:
+                    sprite_buckets[ptr] = [l_img, [], 10.0]
+                sprite_buckets[ptr][1].append((loc.x, loc.y, loc.z))
             s_rgb, s_br = _parse_rgb_int(kv.get("_light", "255 245 225 400"), (1.0, 0.96, 0.88), 400.0)
             a_rgb, a_br = _parse_rgb_int(kv.get("_ambient", "140 165 200 120"), (0.55, 0.65, 0.78), 120.0)
             s_dir = _source_angles_to_dir(kv.get("angles", "0 0 0"), kv.get("pitch", "-60"))
@@ -391,6 +398,13 @@ def _rebuild_3d_batches(scene):
             )
             m_lights += 1
         elif cls_l in ("light", "light_spot") and kv:
+            from .. import textures as _tex
+            l_img, _, _, _ = _tex._try_load_real_vtf_image("editor/light")
+            if l_img is not None:
+                ptr = l_img.as_pointer()
+                if ptr not in sprite_buckets:
+                    sprite_buckets[ptr] = [l_img, [], 9.0]
+                sprite_buckets[ptr][1].append((loc.x, loc.y, loc.z))
             l_rgb, l_br = _parse_rgb_int(kv.get("_light", "255 255 255 200"), (1.0, 1.0, 1.0), 200.0)
             try:
                 f50 = float(kv.get("_fifty_percent_distance", "0") or "0")
