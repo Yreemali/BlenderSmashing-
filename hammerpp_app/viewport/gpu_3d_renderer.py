@@ -29,17 +29,21 @@ _CACHE_KEY = None
 _BATCHES_BY_CAT = {}
 _GPU_TEX_CACHE = {}
 _HELPER_SPRITES = {}
-_ENV_SPRITES = []
+_ENV_SPRITE_BATCHES = []
+_BB_ROT_KEY = None
+_BB_CACHED_BATCHES = []
 _ROPE_BATCH = None
 _IO_ARCS = []         # list of (color_rgba, GPUBatch)
 _SOURCE_LIGHTS = []   # list of dicts: {pos, col, range, is_spot, dir, cos_in, cos_out}
 _SUN_INFO = ((0.45, 0.35, 0.82), (1.0, 0.96, 0.88), 0.85, (0.55, 0.65, 0.78), 0.38)
 _MAP_METRICS = {}
 
-# Selection wireframe/tint cache
+# Selection wireframe/tint/bbox/axes cache
 _SEL_CACHE_KEY = None
 _SEL_TRI_BATCH = None
 _SEL_LINE_BATCH = None
+_SEL_BBOX_BATCH = None
+_SEL_AXIS_BATCHES = []
 
 # Reusable std140 UBO buffer (132 vec4 = 2112 bytes)
 _LIGHT_UBO_ARR = np.zeros((132, 4), dtype=np.float32)
@@ -266,14 +270,17 @@ def invalidate_3d_cache():
 
 def clear_3d_cache():
     """Release all GPU batches, UBOs, textures, and shaders cleanly on shutdown (0 memory leaks)."""
-    global _CACHE_KEY, _BATCHES_BY_CAT, _GPU_TEX_CACHE, _HELPER_SPRITES, _ENV_SPRITES, _ROPE_BATCH, _IO_ARCS
-    global _SEL_CACHE_KEY, _SEL_TRI_BATCH, _SEL_LINE_BATCH
+    global _CACHE_KEY, _BATCHES_BY_CAT, _GPU_TEX_CACHE, _HELPER_SPRITES, _ENV_SPRITE_BATCHES, _ROPE_BATCH, _IO_ARCS
+    global _BB_ROT_KEY, _BB_CACHED_BATCHES
+    global _SEL_CACHE_KEY, _SEL_TRI_BATCH, _SEL_LINE_BATCH, _SEL_BBOX_BATCH, _SEL_AXIS_BATCHES
     global _SHADER_3D, _SHADER_SEL, _FALLBACK_TEX, _LIGHT_UBO, _SOURCE_LIGHTS, _MAP_METRICS
     _CACHE_KEY = None
     _BATCHES_BY_CAT = {}
     _GPU_TEX_CACHE = {}
     _HELPER_SPRITES = {}
-    _ENV_SPRITES = []
+    _ENV_SPRITE_BATCHES = []
+    _BB_ROT_KEY = None
+    _BB_CACHED_BATCHES = []
     _ROPE_BATCH = None
     _IO_ARCS = []
     _SOURCE_LIGHTS = []
@@ -281,6 +288,8 @@ def clear_3d_cache():
     _SEL_CACHE_KEY = None
     _SEL_TRI_BATCH = None
     _SEL_LINE_BATCH = None
+    _SEL_BBOX_BATCH = None
+    _SEL_AXIS_BATCHES = []
     _SHADER_3D = None
     _SHADER_SEL = None
     _FALLBACK_TEX = None
@@ -322,8 +331,10 @@ def _source_angles_to_dir(ang_str: str, pitch_override: str = ""):
 
 def _rebuild_3d_batches(scene):
     """Vectorized NumPy build of persistent VRAM GPUBatches + Source lights + 3D I/O arcs + Map Metrics."""
-    global _BATCHES_BY_CAT, _HELPER_SPRITES, _ENV_SPRITES, _ROPE_BATCH, _IO_ARCS
-    global _SOURCE_LIGHTS, _SUN_INFO, _MAP_METRICS
+    global _BATCHES_BY_CAT, _HELPER_SPRITES, _ENV_SPRITE_BATCHES, _ROPE_BATCH, _IO_ARCS
+    global _SOURCE_LIGHTS, _SUN_INFO, _MAP_METRICS, _BB_ROT_KEY, _BB_CACHED_BATCHES
+    _BB_ROT_KEY = None
+    _BB_CACHED_BATCHES = []
 
     pos_buckets = {}
     nor_buckets = {}
@@ -605,7 +616,16 @@ def _rebuild_3d_batches(scene):
         for ptr, (img, centers, hs) in sprite_buckets.items()
         if centers
     }
-    _ENV_SPRITES = env_sprites
+    # Pack all env_sprite garland bulbs into persistent VRAM POINTS batches grouped by quantized color (0 per-frame allocs!)
+    spr_by_col = {}
+    for _img, center, _rad, rgb in env_sprites:
+        ck = (round(rgb[0], 1), round(rgb[1], 1), round(rgb[2], 1))
+        spr_by_col.setdefault(ck, []).append(center)
+    sel_sh_tmp = _get_shader_sel()
+    _ENV_SPRITE_BATCHES = [
+        (ck, batch_for_shader(sel_sh_tmp, "POINTS", {"pos": np.array(pts, dtype=np.float32)}))
+        for ck, pts in spr_by_col.items()
+    ]
     _SOURCE_LIGHTS = lights_list
     _SUN_INFO = sun_info
 
@@ -725,17 +745,27 @@ def _update_light_ubo(cam_pos, glsl_lit: bool, heatmap: bool):
 
 
 def _rebuild_selection_batches(selected_objs):
-    global _SEL_TRI_BATCH, _SEL_LINE_BATCH
+    global _SEL_TRI_BATCH, _SEL_LINE_BATCH, _SEL_BBOX_BATCH, _SEL_AXIS_BATCHES
     if not selected_objs:
         _SEL_TRI_BATCH = None
         _SEL_LINE_BATCH = None
+        _SEL_BBOX_BATCH = None
+        _SEL_AXIS_BATCHES = []
         return
 
+    from mathutils import Vector as _Vec
     tri_chunks = []
     line_chunks = []
+    mn = [1e18, 1e18, 1e18]
+    mx = [-1e18, -1e18, -1e18]
     for obj in selected_objs:
         if obj.type != "MESH" or obj.data is None:
             continue
+        for corner in obj.bound_box:
+            wc = obj.matrix_world @ _Vec(corner)
+            for ax in range(3):
+                if wc[ax] < mn[ax]: mn[ax] = wc[ax]
+                if wc[ax] > mx[ax]: mx[ax] = wc[ax]
         mesh = obj.data
         n_verts = len(mesh.vertices)
         if n_verts == 0:
@@ -765,6 +795,29 @@ def _rebuild_selection_batches(selected_objs):
     shader = _get_shader_sel()
     _SEL_TRI_BATCH = batch_for_shader(shader, "TRIS", {"pos": np.concatenate(tri_chunks, axis=0)}) if tri_chunks else None
     _SEL_LINE_BATCH = batch_for_shader(shader, "LINES", {"pos": np.concatenate(line_chunks, axis=0)}) if line_chunks else None
+
+    if mn[0] < mx[0]:
+        x0, y0, z0 = mn
+        x1, y1, z1 = mx
+        bbox_segs = [
+            (x0, y0, z0), (x1, y0, z0), (x1, y0, z0), (x1, y1, z0),
+            (x1, y1, z0), (x0, y1, z0), (x0, y1, z0), (x0, y0, z0),
+            (x0, y0, z1), (x1, y0, z1), (x1, y0, z1), (x1, y1, z1),
+            (x1, y1, z1), (x0, y1, z1), (x0, y1, z1), (x0, y0, z1),
+            (x0, y0, z0), (x0, y0, z1), (x1, y0, z0), (x1, y0, z1),
+            (x1, y1, z0), (x1, y1, z1), (x0, y1, z0), (x0, y1, z1),
+        ]
+        _SEL_BBOX_BATCH = batch_for_shader(shader, "LINES", {"pos": bbox_segs})
+        cx, cy, cz = (x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5
+        ax_len = min(220.0, max(36.0, math.sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2 + (z1 - z0) ** 2) * 0.85))
+        _SEL_AXIS_BATCHES = [
+            ((0.96, 0.22, 0.20, 0.95), batch_for_shader(shader, "LINES", {"pos": [(cx, cy, cz), (cx + ax_len, cy, cz)]})),
+            ((0.20, 0.92, 0.26, 0.95), batch_for_shader(shader, "LINES", {"pos": [(cx, cy, cz), (cx, cy + ax_len, cz)]})),
+            ((0.24, 0.45, 1.00, 0.95), batch_for_shader(shader, "LINES", {"pos": [(cx, cy, cz), (cx, cy, cz + ax_len)]})),
+        ]
+    else:
+        _SEL_BBOX_BATCH = None
+        _SEL_AXIS_BATCHES = []
 
 
 def _draw_hammerpp_3d_viewport():
@@ -839,41 +892,48 @@ def _draw_hammerpp_3d_viewport():
     if getattr(st, "show_skybox_brushes", True):
         _draw_cat("SKYBOX", True, "NONE")
 
-    # Pass 2: Alpha-Test cutouts + 2D camera-facing editor billboards
+    # Pass 2: Alpha-Test cutouts + cached camera-facing 2D editor billboards (rebuilt ONLY on camera rotation!)
     _draw_cat("ALPHA_TEST", True, "NONE")
     if st.show_helpers:
         _draw_cat("HELPER", True, "NONE")
         if _HELPER_SPRITES:
-            rot_m = r3d.view_rotation.to_matrix()
-            cam_r = np.array(rot_m.col[0], dtype=np.float32)
-            cam_u = np.array(rot_m.col[1], dtype=np.float32)
-            cam_f = np.array(rot_m.col[2], dtype=np.float32)
+            global _BB_ROT_KEY, _BB_CACHED_BATCHES
+            rkey = (round(r3d.view_rotation.w, 2), round(r3d.view_rotation.x, 2), round(r3d.view_rotation.y, 2), round(r3d.view_rotation.z, 2))
+            if rkey != _BB_ROT_KEY or not _BB_CACHED_BATCHES:
+                rot_m = r3d.view_rotation.to_matrix()
+                cam_r = np.array(rot_m.col[0], dtype=np.float32)
+                cam_u = np.array(rot_m.col[1], dtype=np.float32)
+                cam_f = np.array(rot_m.col[2], dtype=np.float32)
+                uv6 = np.array([[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]], dtype=np.float32)
+                new_bb = []
+                for _ptr, (img, centers, hs) in _HELPER_SPRITES.items():
+                    n = len(centers)
+                    rx = cam_r * hs
+                    uy = cam_u * hs
+                    p0 = centers - rx - uy
+                    p1 = centers + rx - uy
+                    p2 = centers + rx + uy
+                    p3 = centers - rx + uy
+                    b_pos = np.empty((n * 6, 3), dtype=np.float32)
+                    b_pos[0::6] = p0
+                    b_pos[1::6] = p1
+                    b_pos[2::6] = p2
+                    b_pos[3::6] = p0
+                    b_pos[4::6] = p2
+                    b_pos[5::6] = p3
+                    b_nor = np.broadcast_to(cam_f, (n * 6, 3)).copy()
+                    b_uv = np.tile(uv6, (n, 1))
+                    new_bb.append((img, batch_for_shader(shader, "TRIS", {"pos": b_pos, "nor": b_nor, "uv": b_uv})))
+                _BB_CACHED_BATCHES = new_bb
+                _BB_ROT_KEY = rkey
             gpu.state.depth_test_set("LESS_EQUAL")
             gpu.state.depth_mask_set(True)
             gpu.state.blend_set("NONE")
             gpu.state.face_culling_set("NONE")
-            for _ptr, (img, centers, hs) in _HELPER_SPRITES.items():
-                n = len(centers)
-                rx = cam_r * hs
-                uy = cam_u * hs
-                p0 = centers - rx - uy
-                p1 = centers + rx - uy
-                p2 = centers + rx + uy
-                p3 = centers - rx + uy
-                b_pos = np.empty((n * 6, 3), dtype=np.float32)
-                b_pos[0::6] = p0
-                b_pos[1::6] = p1
-                b_pos[2::6] = p2
-                b_pos[3::6] = p0
-                b_pos[4::6] = p2
-                b_pos[5::6] = p3
-                b_nor = np.broadcast_to(cam_f, (n * 6, 3)).copy()
-                uv6 = np.array([[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]], dtype=np.float32)
-                b_uv = np.tile(uv6, (n, 1))
-                bb_batch = batch_for_shader(shader, "TRIS", {"pos": b_pos, "nor": b_nor, "uv": b_uv})
+            shader.uniform_float("u_params", (1.0, 1.0, 1.0, 0.2))
+            shader.uniform_float("u_flat_col", (1.0, 1.0, 1.0, 1.0))
+            for img, bb_batch in _BB_CACHED_BATCHES:
                 shader.uniform_sampler("u_tex", _get_gpu_texture(img))
-                shader.uniform_float("u_params", (1.0, 1.0, 1.0, 0.2))
-                shader.uniform_float("u_flat_col", (1.0, 1.0, 1.0, 1.0))
                 bb_batch.draw(shader)
 
     # Pass 3: Translucent blended (water, overlays, glass windows, toolbrushes)
@@ -895,30 +955,21 @@ def _draw_hammerpp_3d_viewport():
         sel_sh.uniform_float("color", (0.14, 0.14, 0.14, 1.0))
         _ROPE_BATCH.draw(sel_sh)
 
-    # Glowing env_sprite garland bulbs
-    if _ENV_SPRITES and st.show_sprites:
-        rot_m = r3d.view_rotation.to_matrix()
-        cam_r = np.array(rot_m.col[0], dtype=np.float32)
-        cam_u = np.array(rot_m.col[1], dtype=np.float32)
+    # Glowing env_sprite garland bulbs (pre-baked VRAM POINTS batches — ZERO per-frame allocations!)
+    if _ENV_SPRITE_BATCHES and st.show_sprites:
+        sel_sh = _get_shader_sel()
+        sel_sh.bind()
         gpu.state.depth_test_set("LESS_EQUAL")
         gpu.state.depth_mask_set(False)
         gpu.state.blend_set("ADDITIVE")
-        gpu.state.face_culling_set("NONE")
-        sel_sh = _get_shader_sel()
-        sel_sh.bind()
-        ang = np.linspace(0.0, 2.0 * np.pi, 9, dtype=np.float32)
-        ca, sa = np.cos(ang), np.sin(ang)
-        for _img, center, rad, rgb in _ENV_SPRITES:
-            c = np.array(center, dtype=np.float32)
-            for r_mul, a_val in ((rad * 0.65, 0.35), (rad * 0.28, 0.85)):
-                pts = []
-                for k in range(8):
-                    p1 = c + (cam_r * ca[k] + cam_u * sa[k]) * r_mul
-                    p2 = c + (cam_r * ca[k + 1] + cam_u * sa[k + 1]) * r_mul
-                    pts.extend([c, p1, p2])
-                bb = batch_for_shader(sel_sh, "TRIS", {"pos": np.array(pts, dtype=np.float32)})
-                sel_sh.uniform_float("color", (rgb[0], rgb[1], rgb[2], a_val))
-                bb.draw(sel_sh)
+        for rgb, p_batch in _ENV_SPRITE_BATCHES:
+            gpu.state.point_size_set(11.0)
+            sel_sh.uniform_float("color", (rgb[0], rgb[1], rgb[2], 0.42))
+            p_batch.draw(sel_sh)
+            gpu.state.point_size_set(5.5)
+            sel_sh.uniform_float("color", (min(1.0, rgb[0] + 0.25), min(1.0, rgb[1] + 0.25), min(1.0, rgb[2] + 0.25), 0.95))
+            p_batch.draw(sel_sh)
+        gpu.state.point_size_set(1.0)
 
     # 3D I/O Connection Bezier Arcs (when IO toggle is ON!)
     if st.show_io_lines and _IO_ARCS:
@@ -932,14 +983,15 @@ def _draw_hammerpp_3d_viewport():
             sel_sh.uniform_float("color", col_rgba)
             arc_batch.draw(sel_sh)
 
-    # Pass 4: Authentic Hammer++ Selection (subtle tint + crisp yellow bbox + long thin RGB X/Y/Z axes!)
-    sel_objs = [o for o in context.view_layer.objects if o.select_get() and o.type == "MESH"]
+    # Pass 4: Authentic Hammer++ Selection (cached VRAM batches — ZERO per-frame allocations!)
+    from . import gpu_2d_renderer as _g2d
+    sel_objs = [o for o in _g2d.get_selected_objects(context) if o.type == "MESH"]
     sel_key = tuple((o.as_pointer(), tuple(round(c, 2) for c in o.location)) for o in sel_objs[:64])
     if sel_key != _SEL_CACHE_KEY:
         _rebuild_selection_batches(sel_objs)
         _SEL_CACHE_KEY = sel_key
 
-    if _SEL_TRI_BATCH is not None or _SEL_LINE_BATCH is not None or sel_objs:
+    if _SEL_TRI_BATCH is not None or _SEL_LINE_BATCH is not None or _SEL_BBOX_BATCH is not None:
         sel_sh = _get_shader_sel()
         sel_sh.bind()
         gpu.state.depth_test_set("LESS_EQUAL")
@@ -953,52 +1005,17 @@ def _draw_hammerpp_3d_viewport():
             gpu.state.line_width_set(1.3)
             sel_sh.uniform_float("color", (1.0, 0.92, 0.18, 0.90))
             _SEL_LINE_BATCH.draw(sel_sh)
-
-        # Draw Hammer++ yellow outer bounding box + long thin RGB X/Y/Z axis gizmo on active/selected objects
-        if sel_objs:
-            from mathutils import Vector as _Vec
-            mn = [1e18, 1e18, 1e18]
-            mx = [-1e18, -1e18, -1e18]
-            for o in sel_objs[:32]:
-                for corner in o.bound_box:
-                    wc = o.matrix_world @ _Vec(corner)
-                    for ax in range(3):
-                        if wc[ax] < mn[ax]: mn[ax] = wc[ax]
-                        if wc[ax] > mx[ax]: mx[ax] = wc[ax]
-            if mn[0] < mx[0]:
-                # 12 bounding box edges in crisp Hammer++ yellow
-                x0, y0, z0 = mn
-                x1, y1, z1 = mx
-                bbox_segs = [
-                    (x0, y0, z0), (x1, y0, z0), (x1, y0, z0), (x1, y1, z0),
-                    (x1, y1, z0), (x0, y1, z0), (x0, y1, z0), (x0, y0, z0),
-                    (x0, y0, z1), (x1, y0, z1), (x1, y0, z1), (x1, y1, z1),
-                    (x1, y1, z1), (x0, y1, z1), (x0, y1, z1), (x0, y0, z1),
-                    (x0, y0, z0), (x0, y0, z1), (x1, y0, z0), (x1, y0, z1),
-                    (x1, y1, z0), (x1, y1, z1), (x0, y1, z0), (x0, y1, z1),
-                ]
-                gpu.state.line_width_set(1.6)
-                sel_sh.uniform_float("color", (1.0, 0.95, 0.20, 0.96))
-                batch_for_shader(sel_sh, "LINES", {"pos": bbox_segs}).draw(sel_sh)
-
-                # Long thin RGB axes (X red, Y green, Z blue) from center, matching Hammer++ gizmo!
-                cx, cy, cz = (x0 + x1) * 0.5, (y0 + y1) * 0.5, (z0 + z1) * 0.5
-                diag = max(36.0, math.sqrt((x1 - x0) ** 2 + (y1 - y0) ** 2 + (z1 - z0) ** 2) * 0.85)
-                ax_len = min(220.0, diag)
-                gpu.state.depth_test_set("NONE")
-                gpu.state.line_width_set(2.0)
-                for vec, col_a in (
-                    ((ax_len, 0.0, 0.0), (0.96, 0.22, 0.20, 0.95)),
-                    ((0.0, ax_len, 0.0), (0.20, 0.92, 0.26, 0.95)),
-                    ((0.0, 0.0, ax_len), (0.24, 0.45, 1.00, 0.95)),
-                ):
-                    sel_sh.uniform_float("color", col_a)
-                    batch_for_shader(
-                        sel_sh,
-                        "LINES",
-                        {"pos": [(cx, cy, cz), (cx + vec[0], cy + vec[1], cz + vec[2])]},
-                    ).draw(sel_sh)
-                gpu.state.depth_test_set("LESS_EQUAL")
+        if _SEL_BBOX_BATCH is not None:
+            gpu.state.line_width_set(1.6)
+            sel_sh.uniform_float("color", (1.0, 0.95, 0.20, 0.96))
+            _SEL_BBOX_BATCH.draw(sel_sh)
+        if _SEL_AXIS_BATCHES:
+            gpu.state.depth_test_set("NONE")
+            gpu.state.line_width_set(2.0)
+            for col_a, ab in _SEL_AXIS_BATCHES:
+                sel_sh.uniform_float("color", col_a)
+                ab.draw(sel_sh)
+            gpu.state.depth_test_set("LESS_EQUAL")
 
     gpu.state.depth_mask_set(True)
     gpu.state.blend_set("NONE")

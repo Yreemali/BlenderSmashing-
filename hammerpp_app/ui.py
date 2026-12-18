@@ -626,7 +626,8 @@ class HAMMERPP_PT_new_objects(bpy.types.Panel):
 def draw_hammerpp_statusbar(self, context):
     layout = self.layout
     st = context.scene.hammerpp
-    sel = [o for o in context.view_layer.objects if o.select_get()]
+    from .viewport import gpu_2d_renderer as _g2d
+    sel = _g2d.get_selected_objects(context)
     if not sel:
         sel_text = "No selection."
     elif len(sel) == 1:

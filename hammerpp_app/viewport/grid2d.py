@@ -445,7 +445,8 @@ def _draw_viewport_corner_label():
     if r3d.view_perspective != "PERSP":
         from bpy_extras import view3d_utils
         from mathutils import Vector as _Vec
-        sel = [o for o in ctx.view_layer.objects if o.select_get()]
+        from . import gpu_2d_renderer as _g2d
+        sel = _g2d.get_selected_objects(ctx)
         if sel:
             mn = [1e18, 1e18, 1e18]
             mx = [-1e18, -1e18, -1e18]
