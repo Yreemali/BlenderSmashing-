@@ -216,6 +216,12 @@ _RU_STRINGS = {
 
     # Instancing / Lighting / Window / Help
     "Collapse Selection": "Развернуть инстансы (Collapse)",
+    "Create Instance from Selection...": "Создать инстанс из выделенного...",
+    "Toggle Editor-Only Objects (Alt+O)": "Скрыть/показать объекты редактора (Alt+O)",
+    "Jumpman Mode (Playtest in 3D)": "Режим Jumpman (прогулка по карте в 3D)",
+    "Add Cordon": "Добавить Cordon",
+    "Edit Bounds": "Границы",
+    "(No Multi-Cordon zones)": "(Нет зон Multi-Cordon)",
     "Real-Time GLSL Source Lighting (Fast)": "GLSL-освещение Source в реальном времени",
     "Toggle EEVEE 3D Lighting Preview (F5)": "Переключить EEVEE превью света (F5)",
     "Open In-Game Preview Window (F6)": "Открыть окно игрового превью (F6)",

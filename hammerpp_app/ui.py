@@ -78,6 +78,9 @@ class HAMMERPP_MT_view(bpy.types.Menu):
         layout.operator("hammerpp.quickhide_selected", text="QuickHide Selected (H)")
         layout.operator("hammerpp.quickhide_unselected", text="QuickHide Unselected (Shift+H)")
         layout.operator("hammerpp.quickhide_unhide_all", text="Unhide All QuickHidden (U)")
+        layout.operator("hammerpp.toggle_editor_only", text="Toggle Editor-Only Objects (Alt+O)", icon="HIDE_OFF")
+        layout.separator()
+        layout.operator("hammerpp.jumpman_mode", text="Jumpman Mode (Playtest in 3D)", icon="ARMATURE_DATA")
         layout.separator()
         layout.operator("hammerpp.center_on_map", text="Center Viewports on Map (Home)")
         layout.operator("hammerpp.toggle_maximize_viewport", text="Maximize / Restore Viewport (Shift+Z)")
@@ -132,7 +135,8 @@ class HAMMERPP_MT_instancing(bpy.types.Menu):
 
     def draw(self, context):
         layout = self.layout
-        layout.operator("hammerpp.collapse_instances", text="Collapse Selection")
+        layout.operator("hammerpp.create_instance_from_selection", text="Create Instance from Selection...", icon="ADD")
+        layout.operator("hammerpp.collapse_instances", text="Collapse Selection", icon="UNLINKED")
 
 
 class HAMMERPP_MT_lighting(bpy.types.Menu):
@@ -509,9 +513,25 @@ class HAMMERPP_PT_filter_control(bpy.types.Panel):
         box = layout.box()
         col = box.column(align=True)
         if st.visgroup_tab == "CORDON":
+            from .tools import instances_and_extras as _ie
             col.prop(st, "cordon_enabled", text="Cordon Active (Alt+C)")
-            col.operator("hammerpp.edit_cordon", text="Edit Cordon Bounds")
-            col.label(text="Compile & view only inside cordon box")
+            r_add = col.row(align=True)
+            r_add.operator("hammerpp.cordon_add", text="Add Cordon", icon="ADD")
+            r_add.operator("hammerpp.edit_cordon", text="Edit Bounds")
+            cordons = _ie.get_cordons(context.scene)
+            if not cordons:
+                col.label(text="(No Multi-Cordon zones)")
+            else:
+                for ci, c in enumerate(cordons):
+                    rc = col.row(align=True)
+                    op_t = rc.operator(
+                        "hammerpp.cordon_toggle_item",
+                        text=c.get("name", f"Cordon {ci + 1}"),
+                        icon="CHECKBOX_HLT" if c.get("enabled", True) else "CHECKBOX_DEHLT",
+                    )
+                    op_t.index = ci
+                    op_x = rc.operator("hammerpp.cordon_remove_item", text="", icon="X")
+                    op_x.index = ci
         elif st.visgroup_tab == "AUTO":
             # Authentic Classic Hammer / Hammer++ collapsible directory tree!
             auto_items = [vg for vg in st.visgroups if vg.is_auto]

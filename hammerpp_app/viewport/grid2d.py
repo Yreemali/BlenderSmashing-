@@ -418,9 +418,11 @@ def _draw_2d_and_3d_overlays_impl():
 
     # 6. Gap & Void-Hole Finder Markers in 2D viewports (pre-baked VRAM batches!)
     if role != "camera":
-        from ..tools import gap_finder as _gf
+        from ..tools import gap_finder as _gf, instances_and_extras as _ie
         if _gf.get_gaps():
             _gf.draw_gaps_overlay(shader, is_3d=False, xray=True)
+        if getattr(st, "cordon_enabled", False):
+            _ie.draw_multi_cordon_overlay(ctx.scene, shader)
 
     # 7. Polygon Tool live 2D outline + vertices preview
     if role != "camera":

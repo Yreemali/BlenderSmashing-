@@ -112,6 +112,8 @@ def _bind_hammerpp_viewport_keys(km):
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.face_edit_sheet", "A", "PRESS", shift=True)))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.merge_brushes", "M", "PRESS", ctrl=True, shift=True)))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.color_picker", "C", "PRESS")))
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.toggle_editor_only", "O", "PRESS", alt=True)))
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.toggle_editor_only", "F2", "PRESS", ctrl=True, shift=True)))
 
     # 2. Hammer++ Grid & Toggles: [ ] Grid Size, Shift+W Snap, Shift+R Show Grid, Shift+L Texture Lock
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.grid_smaller", "LEFT_BRACKET", "PRESS")))

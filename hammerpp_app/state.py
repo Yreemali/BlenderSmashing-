@@ -367,6 +367,10 @@ class HammerPPState(bpy.types.PropertyGroup):
         name="Map Color Palette JSON",
         default="",
     )
+    cordons_json: StringProperty(
+        name="Multi-Cordon Zones JSON",
+        default="",
+    )
 
     new_object_category: EnumProperty(
         name="Categories",
