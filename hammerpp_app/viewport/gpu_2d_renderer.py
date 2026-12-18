@@ -151,6 +151,9 @@ _BUCKET_COLORS = {
 
 def get_or_build_2d_wire_batches(scene, shader):
     """Pack every visible mesh in the map into 7 persistent GPU VRAM VBOs (O(1) per-frame cache check!)."""
+    from . import loading_overlay
+    if loading_overlay.is_loading():
+        return {}
     objs = scene.objects
     n_objs = len(objs)
 

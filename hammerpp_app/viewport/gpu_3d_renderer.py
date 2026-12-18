@@ -439,6 +439,10 @@ def _draw_hammerpp_3d_viewport():
     if mode in ("LIGHTING_PREVIEW", "WIREFRAME"):
         return
 
+    from . import loading_overlay
+    if loading_overlay.is_loading():
+        return
+
     # Rebuild GPU VRAM cache only when scene object count / VMF changes
     key = (len(scene.objects), st.current_vmf_path)
     global _CACHE_KEY, _SEL_CACHE_KEY

@@ -18,6 +18,10 @@ _PROGRESS = 0.0  # 0..100
 _LAST_DRAW_TIME = 0.0
 
 
+def is_loading() -> bool:
+    return _ACTIVE
+
+
 def begin_loading(title: str = "Reading Chunks..."):
     global _ACTIVE, _TITLE, _PROGRESS, _LAST_DRAW_TIME
     _ACTIVE = True
