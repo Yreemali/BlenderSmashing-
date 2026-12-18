@@ -492,17 +492,40 @@ class HAMMERPP_PT_filter_control(bpy.types.Panel):
             col.prop(st, "cordon_enabled", text="Cordon Active (Alt+C)")
             col.operator("hammerpp.edit_cordon", text="Edit Cordon Bounds")
             col.label(text="Compile & view only inside cordon box")
+        elif st.visgroup_tab == "AUTO":
+            # Authentic Classic Hammer / Hammer++ collapsible directory tree!
+            auto_items = [vg for vg in st.visgroups if vg.is_auto]
+            by_parent = {}
+            for vg in auto_items:
+                by_parent.setdefault(vg.parent_group, []).append(vg)
+
+            def _draw_tree(parent_name, depth):
+                for vg in by_parent.get(parent_name, []):
+                    has_kids = bool(by_parent.get(vg.name))
+                    r = col.row(align=True)
+                    if depth > 0:
+                        r.separator(factor=depth * 1.4)
+                    if has_kids:
+                        icon = "TRIA_DOWN" if vg.expanded else "TRIA_RIGHT"
+                        r.prop(vg, "expanded", text="", icon=icon, emboss=False)
+                    else:
+                        r.separator(factor=1.6)
+                    r.prop(vg, "visible", text=vg.name)
+                    if has_kids and vg.expanded:
+                        _draw_tree(vg.name, depth + 1)
+
+            _draw_tree("", 0)
         else:
-            want_auto = (st.visgroup_tab == "AUTO")
             count = 0
             for vg in st.visgroups:
-                if vg.is_auto == want_auto:
+                if not vg.is_auto:
                     col.prop(vg, "visible", text=vg.name)
                     count += 1
             if count == 0:
                 col.label(text="(No User VisGroups)")
 
         row = layout.row(align=True)
+        row.operator("hammerpp.quickhide_unhide_all", text="Show")
         row.operator("hammerpp.visgroup_mark", text="Mark")
         row.operator("hammerpp.visgroup_purge", text="Purge")
 

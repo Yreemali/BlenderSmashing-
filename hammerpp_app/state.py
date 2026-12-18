@@ -15,6 +15,16 @@ def _on_visgroup_toggle(self, context):
     vis = self.visible
     st = context.scene.hammerpp
 
+    # Parent-group cascade: toggling any parent folder toggles all its children (classic Hammer CFilterControl tree)
+    if self.is_auto:
+        kids = [vg for vg in st.visgroups if vg.is_auto and vg.parent_group == self.name]
+        if kids:
+            for vg in kids:
+                if vg.visible != vis:
+                    vg.visible = vis
+            if want == "auto":
+                return
+
     # Material-level Auto VisGroups toggle our native 3D renderer passes directly (0ms instant!)
     if self.is_auto:
         if want == "nodraw":
@@ -211,6 +221,8 @@ class HammerPPVisGroupItem(bpy.types.PropertyGroup):
     visgroup_id: IntProperty(name="ID", default=0)
     visible: BoolProperty(name="Visible", default=True, update=_on_visgroup_toggle)
     is_auto: BoolProperty(name="Auto", default=False)
+    parent_group: StringProperty(name="Parent", default="")
+    expanded: BoolProperty(name="Expanded", default=True)
     color_r: FloatProperty(default=0.7)
     color_g: FloatProperty(default=0.7)
     color_b: FloatProperty(default=0.7)
@@ -384,42 +396,50 @@ class HammerPPState(bpy.types.PropertyGroup):
     last_compile_log: StringProperty(name="Compile Log", default="")
 
 
+# (name, default_visible, parent_group_name) — Exact Classic Hammer / Hammer++ Auto VisGroup Tree
 DEFAULT_AUTO_VISGROUPS = [
-    ("World Geometry", True),
-    ("  Nodraw", True),
-    ("  Sky", True),
-    ("  Black", True),
-    ("  Water", True),
-    ("  Displacements", True),
-    ("  World Detail", True),
-    ("Tool Brushes", True),
-    ("  Clip", True),
-    ("  Player Clip", True),
-    ("  NPC Clip", True),
-    ("  Triggers", True),
-    ("  Hint / Skip", True),
-    ("  Areaportals / Occluders", True),
-    ("  Invisible", True),
-    ("Entities", True),
-    ("  Point Entities", True),
-    ("  Brush Entities", True),
-    ("  Lights", True),
-    ("  Props", True),
-    ("  Overlays & Decals", True),
-    ("  Sprites & Ropes", True),
-    ("  Soundscapes", True),
-    ("  AI Nodes", True),
+    ("Auto", True, ""),
+    ("World Geometry", True, "Auto"),
+    ("Nodraw", True, "World Geometry"),
+    ("Sky", True, "World Geometry"),
+    ("Black", True, "World Geometry"),
+    ("Water", True, "World Geometry"),
+    ("Displacements", True, "World Geometry"),
+    ("World Detail", True, "World Geometry"),
+    ("Tool Brushes", True, "Auto"),
+    ("Clip", True, "Tool Brushes"),
+    ("Player Clip", True, "Tool Brushes"),
+    ("NPC Clip", True, "Tool Brushes"),
+    ("Triggers", True, "Tool Brushes"),
+    ("Hint / Skip", True, "Tool Brushes"),
+    ("Areaportals / Occluders", True, "Tool Brushes"),
+    ("Invisible", True, "Tool Brushes"),
+    ("Entities", True, "Auto"),
+    ("Point Entities", True, "Entities"),
+    ("Brush Entities", True, "Entities"),
+    ("Lights", True, "Entities"),
+    ("Props", True, "Entities"),
+    ("Overlays & Decals", True, "Entities"),
+    ("Sprites & Ropes", True, "Entities"),
+    ("Soundscapes", True, "Entities"),
+    ("AI Nodes", True, "Entities"),
 ]
 
 
 def ensure_default_visgroups(scene):
     st = scene.hammerpp
-    if not any(v.is_auto for v in st.visgroups):
-        for name, vis in DEFAULT_AUTO_VISGROUPS:
+    if not any(v.is_auto and v.name == "Auto" for v in st.visgroups):
+        # Clear any old flat auto visgroups and populate the authentic collapsible tree
+        for idx in range(len(st.visgroups) - 1, -1, -1):
+            if st.visgroups[idx].is_auto:
+                st.visgroups.remove(idx)
+        for name, vis, parent in DEFAULT_AUTO_VISGROUPS:
             item = st.visgroups.add()
             item.name = name
             item.visible = vis
             item.is_auto = True
+            item.parent_group = parent
+            item.expanded = (name in ("Auto", "World Geometry", "Tool Brushes"))
 
 
 CLASSES = (HammerPPVisGroupItem, HammerPPState)
