@@ -34,14 +34,11 @@ def _configure_view3d_area(win, area, role: str):
 
         r3d = space.region_3d
         if role == "3D":
-            # Hammer++ "3D Textured Shaded" with real GPU alpha transparency (glass, fences, water, foliage, toolbrushes)
-            space.shading.type = "MATERIAL"
-            if hasattr(space.shading, "use_scene_lights"):
-                space.shading.use_scene_lights = False
-            if hasattr(space.shading, "use_scene_world"):
-                space.shading.use_scene_world = False
-            if hasattr(space.shading, "studiolight_intensity"):
-                space.shading.studiolight_intensity = 1.05
+            # Fast Hammer++ "3D Textured Shaded" (instant 60+ FPS, zero shader compile lag)
+            space.shading.type = "SOLID"
+            space.shading.light = "STUDIO"
+            space.shading.color_type = "TEXTURE"
+            space.shading.show_backface_culling = True
             space.shading.background_type = "VIEWPORT"
             space.shading.background_color = (0.28, 0.36, 0.46)
             r3d.view_perspective = "PERSP"

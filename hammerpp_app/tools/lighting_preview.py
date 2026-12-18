@@ -481,15 +481,39 @@ def apply_3d_viewport_mode(context, mode: str = None):
             space.shading.light = "FLAT"
             space.shading.color_type = "TEXTURE"
             space.shading.show_backface_culling = True
-        elif mode in ("SHADED", "SHADED_ALPHA"):
-            # Authentic Hammer++ 3D Textured Shaded with real GPU alpha (glass, fences, grates, water, foliage, toolbrushes)
+        elif mode == "SHADED":
+            # Fast Hammer++ 3D Shaded Textured Polygons (Workbench GPU, instant 60+ FPS on huge maps)
+            space.shading.type = "SOLID"
+            space.shading.light = "STUDIO"
+            space.shading.color_type = "TEXTURE"
+            space.shading.show_backface_culling = True
+        elif mode == "SHADED_ALPHA":
+            # Real GPU alpha mode (glass, fences, grates, water, foliage, toolbrushes)
+            # Use a clean neutral scene World (never missing forest.exr -> zero magenta!) + disable heavy EEVEE passes
+            if scene.world is None:
+                scene.world = bpy.data.worlds.new("HammerPP_World")
+            w = scene.world
+            w.use_nodes = True
+            nt = w.node_tree
+            nt.nodes.clear()
+            bg = nt.nodes.new("ShaderNodeBackground")
+            bg.inputs["Color"].default_value = (0.78, 0.82, 0.88, 1.0)
+            bg.inputs["Strength"].default_value = 1.15
+            wout = nt.nodes.new("ShaderNodeOutputWorld")
+            nt.links.new(bg.outputs["Background"], wout.inputs["Surface"])
+            if hasattr(scene, "eevee"):
+                ee = scene.eevee
+                if hasattr(ee, "use_shadows"):
+                    ee.use_shadows = False
+                if hasattr(ee, "use_raytracing"):
+                    ee.use_raytracing = False
+                if hasattr(ee, "taa_samples"):
+                    ee.taa_samples = 1
             space.shading.type = "MATERIAL"
             if hasattr(space.shading, "use_scene_lights"):
                 space.shading.use_scene_lights = False
             if hasattr(space.shading, "use_scene_world"):
-                space.shading.use_scene_world = False
-            if hasattr(space.shading, "studiolight_intensity"):
-                space.shading.studiolight_intensity = 1.05
+                space.shading.use_scene_world = True
             sync_tool_and_nodraw_materials(
                 hide_nodraw=not st.show_nodraw_brushes,
                 hide_tools=not st.show_toolbrushes,
