@@ -269,7 +269,10 @@ def _classify_batch_category(obj, mat, is_alpha, is_alphatest, is_water):
 def _get_gpu_texture(img):
     if img is None:
         return _get_fallback_tex()
-    ptr = img.as_pointer()
+    try:
+        ptr = img.as_pointer()
+    except ReferenceError:
+        return _get_fallback_tex()
     tex = _GPU_TEX_CACHE.get(ptr)
     if tex is not None:
         return tex
@@ -282,9 +285,11 @@ def _get_gpu_texture(img):
 
 
 def invalidate_3d_cache():
-    global _CACHE_KEY, _SEL_CACHE_KEY
+    global _CACHE_KEY, _SEL_CACHE_KEY, _SKY2D_BATCHES, _SKY2D_NAME
     _CACHE_KEY = None
     _SEL_CACHE_KEY = None
+    _SKY2D_BATCHES = []
+    _SKY2D_NAME = ""
 
 
 def clear_3d_cache():
@@ -1077,7 +1082,7 @@ def _draw_hammerpp_3d_viewport():
                 shader.uniform_float("u_params", (1.0, 0.0, 1.0, 0.0))
                 shader.uniform_float("u_flat_col", (1.0, 1.0, 1.0, 1.0))
             else:
-                shader.uniform_sampler("u_tex", _get_fallback_texture())
+                shader.uniform_sampler("u_tex", _get_fallback_tex())
                 shader.uniform_float("u_params", (2.0, 0.0, 1.0, 0.0))
                 shader.uniform_float("u_flat_col", (s_rgb[0], s_rgb[1], s_rgb[2], 1.0))
             s_batch.draw(shader)
@@ -1093,7 +1098,7 @@ def _draw_hammerpp_3d_viewport():
         gpu.state.depth_mask_set(False)
         gpu.state.blend_set("NONE")
         gpu.state.face_culling_set("BACK")
-        shader.uniform_sampler("u_tex", _get_fallback_texture())
+        shader.uniform_sampler("u_tex", _get_fallback_tex())
         shader.uniform_float("u_params", (2.0, 0.0, 1.0, 0.0))
         shader.uniform_float("u_flat_col", (0.58, 0.64, 0.72, 1.0))
         sc_batch.draw(shader)
