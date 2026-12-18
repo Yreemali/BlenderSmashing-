@@ -623,10 +623,37 @@ def export_scene_to_vmf(context, vmf_path: str):
     brush_entities = {}
     brush_entity_children = {}
 
+    def _solid_to_vmf_precise(solid_obj):
+        """Export solid to VMF with Hammer++ vertices_plus exact vertex arrays (prevents vertex drift)."""
+        solid_obj.build_windings()
+        sblk = solid_obj.to_vmf()
+        try:
+            sides = solid_obj.sides
+            new_children = []
+            s_idx = 0
+            for ch in sblk.children:
+                if ch.name == "side" and s_idx < len(sides):
+                    pts = sides[s_idx].winding.pts
+                    s_idx += 1
+                    if len(pts) >= 3:
+                        vp = sc.VmfBlock()
+                        vp.name = "vertices_plus"
+                        for v in pts:
+                            vp.add_property("v", f"{v.x:g} {v.y:g} {v.z:g}")
+                        sub = list(ch.children)
+                        sub.append(vp)
+                        ch.children = sub
+                new_children.append(ch)
+            sblk.children = new_children
+        except Exception:
+            pass
+        return sblk
+
     def _emit_solid_to_target(solid_obj, cls_name, ent_id_val):
         nonlocal next_id
+        sblk = _solid_to_vmf_precise(solid_obj)
         if cls_name == "worldspawn":
-            world_children.append(solid_obj.to_vmf())
+            world_children.append(sblk)
         else:
             eid = int(ent_id_val)
             if eid == 0:
@@ -639,7 +666,7 @@ def export_scene_to_vmf(context, vmf_path: str):
                 eb.add_property("classname", cls_name)
                 brush_entities[eid] = eb
                 brush_entity_children[eid] = []
-            brush_entity_children[eid].append(solid_obj.to_vmf())
+            brush_entity_children[eid].append(sblk)
 
     for obj in scene.objects:
         stype = obj.get("source_type", "")
@@ -712,8 +739,9 @@ def export_scene_to_vmf(context, vmf_path: str):
                 next_id += 1
                 next_side_id += 6
 
+            sblk = _solid_to_vmf_precise(solid)
             if cls == "worldspawn":
-                world_children.append(solid.to_vmf())
+                world_children.append(sblk)
             else:
                 ent_id = int(obj.get("source_entity_id", next_id))
                 if ent_id == 0:
@@ -726,7 +754,7 @@ def export_scene_to_vmf(context, vmf_path: str):
                     eb.add_property("classname", cls)
                     brush_entities[ent_id] = eb
                     brush_entity_children[ent_id] = []
-                brush_entity_children[ent_id].append(solid.to_vmf())
+                brush_entity_children[ent_id].append(sblk)
 
     world.children = world_children
     top_blocks.append(world)

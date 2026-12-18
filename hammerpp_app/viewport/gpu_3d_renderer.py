@@ -1022,6 +1022,65 @@ def _draw_hammerpp_3d_viewport():
     if _gf.get_gaps():
         _gf.draw_gaps_overlay(_get_shader_sel(), is_3d=True, xray=bool(getattr(st, "gap_xray", True)))
 
+    # Interactive 3D Transform Gizmo (when show_3d_gizmo is ON and objects are selected)
+    if getattr(st, "show_3d_gizmo", False) and sel_objs:
+        from ..tools import geometry_plus as _gp
+        from mathutils import Vector as _GVec
+        g_center, g_axes = _gp._gizmo_origin_and_axes(sel_objs, _gp.get_gizmo_state()["local"])
+        fwd_g = r3d.view_rotation @ _GVec((0.0, 0.0, -1.0))
+        eye_g = r3d.view_location - fwd_g * r3d.view_distance
+        arm = max(24.0, (g_center - eye_g).length * 0.16)
+        act_ax = _gp.get_gizmo_state()["axis"]
+        sel_sh = _get_shader_sel()
+        sel_sh.bind()
+        gpu.state.depth_test_set("NONE")
+        gpu.state.blend_set("ALPHA")
+        cols = ((1.0, 0.18, 0.18, 1.0), (0.18, 1.0, 0.25, 1.0), (0.22, 0.55, 1.0, 1.0))
+        for ax_i, ax_v in enumerate(g_axes):
+            tip = g_center + ax_v * arm
+            col = (1.0, 0.96, 0.15, 1.0) if ax_i == act_ax else cols[ax_i]
+            gpu.state.line_width_set(4.0 if ax_i == act_ax else 3.0)
+            sel_sh.uniform_float("color", col)
+            batch_for_shader(sel_sh, "LINES", {"pos": [tuple(g_center), tuple(tip)]}).draw(sel_sh)
+            gpu.state.point_size_set(10.0 if ax_i == act_ax else 8.0)
+            batch_for_shader(sel_sh, "POINTS", {"pos": [tuple(tip)]}).draw(sel_sh)
+        gpu.state.point_size_set(1.0)
+
+    # 3-Point Clipping Tool live 3D plane + red cut-away side preview
+    from ..tools import geometry_plus as _gp2
+    c3 = _gp2.get_clip3_preview()
+    if c3 is not None:
+        pts = c3["pts"]
+        sel_sh = _get_shader_sel()
+        sel_sh.bind()
+        gpu.state.depth_test_set("NONE")
+        gpu.state.blend_set("ALPHA")
+        gpu.state.point_size_set(9.0)
+        sel_sh.uniform_float("color", (1.0, 1.0, 1.0, 1.0))
+        batch_for_shader(sel_sh, "POINTS", {"pos": [tuple(p) for p in pts]}).draw(sel_sh)
+        if len(pts) >= 2:
+            gpu.state.line_width_set(2.5)
+            sel_sh.uniform_float("color", (0.15, 1.0, 1.0, 0.95))
+            lv = [tuple(pts[0]), tuple(pts[1])]
+            if len(pts) >= 3:
+                lv.extend((tuple(pts[1]), tuple(pts[2]), tuple(pts[2]), tuple(pts[0])))
+            batch_for_shader(sel_sh, "LINES", {"pos": lv}).draw(sel_sh)
+        if c3["normal"] is not None:
+            n = c3["normal"]
+            mid = sum(pts, pts[0] * 0.0) / len(pts)
+            u = n.orthogonal().normalized() * 192.0
+            v = n.cross(u).normalized() * 192.0
+            q0, q1, q2, q3 = mid - u - v, mid + u - v, mid + u + v, mid - u + v
+            sel_sh.uniform_float("color", (0.12, 0.95, 1.0, 0.16))
+            batch_for_shader(sel_sh, "TRIS", {"pos": [tuple(q0), tuple(q1), tuple(q2), tuple(q0), tuple(q2), tuple(q3)]}).draw(sel_sh)
+            # Red arrow showing discarded cut-away side
+            discard_dir = -n if c3["keep_mode"] == 0 else (n if c3["keep_mode"] == 1 else None)
+            if discard_dir is not None:
+                gpu.state.line_width_set(3.0)
+                sel_sh.uniform_float("color", (1.0, 0.14, 0.14, 0.95))
+                batch_for_shader(sel_sh, "LINES", {"pos": [tuple(mid), tuple(mid + discard_dir * 96.0)]}).draw(sel_sh)
+        gpu.state.point_size_set(1.0)
+
     gpu.state.depth_mask_set(True)
     gpu.state.blend_set("NONE")
     gpu.state.face_culling_set("NONE")

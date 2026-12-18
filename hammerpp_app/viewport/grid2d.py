@@ -422,6 +422,27 @@ def _draw_2d_and_3d_overlays_impl():
         if _gf.get_gaps():
             _gf.draw_gaps_overlay(shader, is_3d=False, xray=True)
 
+    # 7. Polygon Tool live 2D outline + vertices preview
+    if role != "camera":
+        from ..tools import geometry_plus as _gp
+        poly_pts, poly_hover = _gp.get_polygon_preview()
+        if poly_pts:
+            line_pts = list(poly_pts)
+            if poly_hover is not None:
+                line_pts.append(poly_hover)
+            if len(line_pts) >= 2:
+                gpu.state.line_width_set(2.5)
+                shader.bind()
+                shader.uniform_float("color", (0.25, 1.0, 0.45, 0.96))
+                batch_for_shader(shader, "LINE_STRIP", {"pos": line_pts}).draw(shader)
+            if len(poly_pts) >= 3:
+                gpu.state.line_width_set(1.5)
+                shader.uniform_float("color", (0.95, 1.0, 0.35, 0.70))
+                batch_for_shader(shader, "LINES", {"pos": [poly_pts[-1], poly_pts[0]]}).draw(shader)
+            gpu.state.point_size_set(8.0)
+            shader.uniform_float("color", (1.0, 1.0, 1.0, 1.0))
+            batch_for_shader(shader, "POINTS", {"pos": poly_pts}).draw(shader)
+
     gpu.state.line_width_set(1.0)
     gpu.state.point_size_set(1.0)
     gpu.state.blend_set("NONE")

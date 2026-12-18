@@ -940,6 +940,14 @@ class HAMMERPP_OT_select_3d(bpy.types.Operator):
         if st.active_tool != "SELECT":
             return {"PASS_THROUGH"}
 
+        # If 3D Transform Gizmo is enabled and user clicked an X/Y/Z gizmo axis, start interactive gizmo drag!
+        if getattr(st, "show_3d_gizmo", False):
+            from . import geometry_plus as _gp
+            giz_ax = _gp.hit_test_gizmo_axis(context, event.mouse_region_x, event.mouse_region_y)
+            if giz_ax >= 0:
+                bpy.ops.hammerpp.gizmo_drag_3d("INVOKE_DEFAULT", axis=giz_ax)
+                return {"FINISHED"}
+
         coord = (event.mouse_region_x, event.mouse_region_y)
         origin = view3d_utils.region_2d_to_origin_3d(region, r3d, coord)
         direction = view3d_utils.region_2d_to_vector_3d(region, r3d, coord).normalized()

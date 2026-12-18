@@ -98,6 +98,10 @@ class HAMMERPP_MT_tools(bpy.types.Menu):
         layout.separator()
         layout.operator("hammerpp.transform_dialog", text="Transform... (Ctrl+M)")
         layout.operator("hammerpp.make_hollow", text="Make Hollow...")
+        layout.operator("hammerpp.merge_brushes", text="Merge Brushes (Ctrl+Shift+M)", icon="MOD_BOOLEAN")
+        layout.operator("hammerpp.polygon_tool_2d", text="Polygon Tool (2D Draw)", icon="MESH_DATA")
+        layout.operator("hammerpp.clip_3point", text="3-Point Clipping Tool", icon="SCULPTMODE_HLT")
+        layout.operator("hammerpp.propper_export", text="Propper++ (Brushes to .mdl)...", icon="EXPORT")
         op_fx = layout.operator("hammerpp.flip_objects", text="Flip Horizontal (Ctrl+L)")
         op_fx.axis = "X"
         op_fy = layout.operator("hammerpp.flip_objects", text="Flip Vertical (Ctrl+I)")
@@ -106,6 +110,7 @@ class HAMMERPP_MT_tools(bpy.types.Menu):
         layout.operator("hammerpp.disp_create", text="Create Displacement...")
         layout.operator("hammerpp.disp_noise", text="Displacement Noise...")
         layout.operator("hammerpp.disp_sculpt_3d", text="3D Displacement Sculpt Brush", icon="SCULPTMODE_HLT")
+        layout.operator("hammerpp.disp_paint_alpha_3d", text="3D Displacement Alpha Paint (4-Way)", icon="BRUSH_DATA")
         layout.separator()
         layout.operator("hammerpp.create_box_brush", text="Create Block Brush")
         layout.operator("hammerpp.prop_scatter_brush", text="Smart Prop Scatter Brush...", icon="PARTICLES")
@@ -169,6 +174,8 @@ class HAMMERPP_MT_context_menu(bpy.types.Menu):
             layout.operator("ed.redo", text="Redo   (Ctrl+Y)", icon="LOOP_FORWARDS")
             layout.separator()
             layout.operator("hammerpp.make_hollow", text="Make Hollow...", icon="MOD_SOLIDIFY")
+            layout.operator("hammerpp.merge_brushes", text="Merge Brushes   (Ctrl+Shift+M)", icon="MOD_BOOLEAN")
+            layout.operator("hammerpp.propper_export", text="Propper++ (Brushes to .mdl)...", icon="EXPORT")
             layout.separator()
             layout.operator("hammerpp.group_selection", text="Group   (Ctrl+G)", icon="GROUP")
             layout.operator("hammerpp.ungroup_selection", text="Ungroup   (Ctrl+U)", icon="OUTLINER_OB_GROUP_INSTANCE")
@@ -580,6 +587,20 @@ class HAMMERPP_PT_display_filters(bpy.types.Panel):
         col.prop(st, "disp_draw_3d", text="Show Displacements")
         col.separator()
         col.prop(st, "glsl_source_lighting", text="GLSL Source Lighting")
+        col.prop(st, "show_3d_gizmo", text="3D Transform Gizmo")
+        if st.show_3d_gizmo:
+            gr = col.row(align=True)
+            op_m = gr.operator("hammerpp.gizmo_set_mode", text="Move")
+            op_m.mode = "MOVE"
+            op_m.toggle_local = False
+            op_r = gr.operator("hammerpp.gizmo_set_mode", text="Rot")
+            op_r.mode = "ROTATE"
+            op_r.toggle_local = False
+            op_s = gr.operator("hammerpp.gizmo_set_mode", text="Scale")
+            op_s.mode = "SCALE"
+            op_s.toggle_local = False
+            op_l = gr.operator("hammerpp.gizmo_set_mode", text="Loc/Glb")
+            op_l.toggle_local = True
         col.prop(st, "show_io_lines", text="3D I/O Connection Curves")
         col.prop(st, "show_heatmap", text="Optimization Heatmap + HUD")
 
