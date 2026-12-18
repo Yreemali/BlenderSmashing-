@@ -688,6 +688,49 @@ class HAMMERPP_OT_keybinding_editor(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class HAMMERPP_OT_hot_reload_assets(bpy.types.Operator):
+    """Hammer++ Hot-Reload: reload modified .vtf/.vmt materials and .mdl models from disk without restarting."""
+    bl_idname = "hammerpp.hot_reload_assets"
+    bl_label = "Hot-Reload Models & Textures"
+    bl_description = "Reload all Source Engine materials (.vmt/.vtf) and models (.mdl) from disk live"
+
+    def execute(self, context):
+        reloaded_imgs = 0
+        for img in list(bpy.data.images):
+            if img.filepath and os.path.isfile(img.filepath):
+                try:
+                    img.reload()
+                    reloaded_imgs += 1
+                except Exception:
+                    pass
+        # Clear texture/material/MDL lookup caches so newly saved VTF/VMT/MDL files are picked up
+        for attr in ("_MATERIAL_CACHE", "_VTF_CACHE", "_MDL_MESH_CACHE", "_CONTENT_INDEX"):
+            c = getattr(textures, attr, None)
+            if isinstance(c, dict):
+                c.clear()
+        reloaded_mdls = 0
+        for obj in context.scene.objects:
+            if obj.get("source_has_mdl_mesh") and obj.get("source_kv_json"):
+                try:
+                    mp = json.loads(obj["source_kv_json"]).get("model", "")
+                    if mp:
+                        nm = textures.get_or_create_mdl_mesh(mp)
+                        if nm is not None and nm != obj.data:
+                            obj.data = nm
+                            reloaded_mdls += 1
+                except Exception:
+                    pass
+        from ..viewport import gpu_2d_renderer, gpu_3d_renderer
+        gpu_2d_renderer.invalidate_2d_wire_cache()
+        gpu_3d_renderer.clear_3d_cache()
+        if not bpy.app.background and context.screen:
+            for a in context.screen.areas:
+                if a.type == "VIEW_3D":
+                    a.tag_redraw()
+        self.report({"INFO"}, f"Hot-Reloaded {reloaded_imgs} texture(s) and {reloaded_mdls} model(s) from disk!")
+        return {"FINISHED"}
+
+
 CLASSES = (
     HAMMERPP_OT_apply_particle_item,
     HAMMERPP_OT_particle_browser,
@@ -698,6 +741,7 @@ CLASSES = (
     HAMMERPP_OT_rebind_single_key,
     HAMMERPP_OT_reset_keybindings,
     HAMMERPP_OT_keybinding_editor,
+    HAMMERPP_OT_hot_reload_assets,
 )
 
 

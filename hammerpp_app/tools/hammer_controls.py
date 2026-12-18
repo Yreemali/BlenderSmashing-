@@ -290,7 +290,7 @@ class HAMMERPP_OT_fly_camera(bpy.types.Operator):
             self.speed = max(120.0, self.speed / 1.25)
             return {"RUNNING_MODAL"}
 
-        if event.type in {"W", "A", "S", "D", "E", "Q", "SPACE", "LEFT_CTRL", "LEFT_SHIFT", "RIGHT_SHIFT"}:
+        if event.type in {"W", "A", "S", "D", "E", "Q", "SPACE", "LEFT_CTRL", "RIGHT_CTRL", "LEFT_SHIFT", "RIGHT_SHIFT"}:
             if event.value == "PRESS":
                 self.keys.add(event.type)
             elif event.value == "RELEASE":
@@ -324,7 +324,12 @@ class HAMMERPP_OT_fly_camera(bpy.types.Operator):
                 cp = math.cos(self.pitch)
                 fwd = Vector((-math.sin(self.yaw) * cp, math.cos(self.yaw) * cp, math.sin(self.pitch))).normalized()
                 right = fwd.cross(Vector((0.0, 0.0, 1.0))).normalized()
-                mult = 3.0 if ("LEFT_SHIFT" in self.keys or "RIGHT_SHIFT" in self.keys) else 1.0
+                if "LEFT_SHIFT" in self.keys or "RIGHT_SHIFT" in self.keys:
+                    mult = 3.0
+                elif "LEFT_CTRL" in self.keys or "RIGHT_CTRL" in self.keys:
+                    mult = 0.25
+                else:
+                    mult = 1.0
                 spd = self.speed * mult * dt
                 delta = Vector((0.0, 0.0, 0.0))
                 if "W" in self.keys:
@@ -337,7 +342,7 @@ class HAMMERPP_OT_fly_camera(bpy.types.Operator):
                     delta -= right * spd
                 if "SPACE" in self.keys or "E" in self.keys:
                     delta.z += spd
-                if "LEFT_CTRL" in self.keys or "Q" in self.keys:
+                if "Q" in self.keys:
                     delta.z -= spd
                 nxt = self.eye + delta
                 if all(math.isfinite(c) for c in nxt):
@@ -661,7 +666,7 @@ class HAMMERPP_OT_mouselook_3d(bpy.types.Operator):
             if event.type == "RIGHTMOUSE" and event.value == "RELEASE" and not self.moved and not self.keys:
                 bpy.ops.wm.call_menu(name="HAMMERPP_MT_context_menu")
             return {"FINISHED"}
-        if event.type in {"W", "A", "S", "D", "E", "Q", "SPACE", "LEFT_CTRL", "LEFT_SHIFT", "RIGHT_SHIFT"}:
+        if event.type in {"W", "A", "S", "D", "E", "Q", "SPACE", "LEFT_CTRL", "RIGHT_CTRL", "LEFT_SHIFT", "RIGHT_SHIFT"}:
             if event.value == "PRESS":
                 self.keys.add(event.type)
             elif event.value == "RELEASE":
@@ -688,7 +693,13 @@ class HAMMERPP_OT_mouselook_3d(bpy.types.Operator):
                 cp = math.cos(self.pitch)
                 fwd = Vector((-math.sin(self.yaw) * cp, math.cos(self.yaw) * cp, math.sin(self.pitch))).normalized()
                 right = fwd.cross(Vector((0.0, 0.0, 1.0))).normalized()
-                spd = (2800.0 if ("LEFT_SHIFT" in self.keys or "RIGHT_SHIFT" in self.keys) else 900.0) * dt
+                if "LEFT_SHIFT" in self.keys or "RIGHT_SHIFT" in self.keys:
+                    rate = 2800.0
+                elif "LEFT_CTRL" in self.keys or "RIGHT_CTRL" in self.keys:
+                    rate = 220.0
+                else:
+                    rate = 900.0
+                spd = rate * dt
                 delta = Vector((0.0, 0.0, 0.0))
                 if "W" in self.keys:
                     delta += fwd * spd
@@ -698,9 +709,9 @@ class HAMMERPP_OT_mouselook_3d(bpy.types.Operator):
                     delta += right * spd
                 if "A" in self.keys:
                     delta -= right * spd
-                if "E" in self.keys:
+                if "E" in self.keys or "SPACE" in self.keys:
                     delta.z += spd
-                if "Q" in self.keys or "LEFT_CTRL" in self.keys:
+                if "Q" in self.keys:
                     delta.z -= spd
                 self.eye += delta
                 self._apply(context)

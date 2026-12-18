@@ -149,7 +149,10 @@ class HAMMERPP_MT_lighting(bpy.types.Menu):
         layout.operator("hammerpp.rebuild_lighting_preview", text="Rebuild Lighting Preview", icon="FILE_REFRESH")
         layout.separator()
         layout.prop(st, "show_2d_skybox", text="2D Skybox Preview")
+        layout.prop(st, "show_3d_skybox", text="3D Skybox Preview (sky_camera)")
         layout.prop(st, "show_fog", text="Fog Preview (env_fog_controller)")
+        layout.separator()
+        layout.operator("hammerpp.hot_reload_assets", text="Hot-Reload Models & Textures", icon="FILE_REFRESH")
         layout.prop(st, "preview_shadows", text="Realtime Shadows")
         layout.prop(st, "preview_hide_toolbrushes", text="Hide Toolbrushes / Skybox Brushes")
 

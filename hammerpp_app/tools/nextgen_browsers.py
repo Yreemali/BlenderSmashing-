@@ -325,6 +325,10 @@ class HAMMERPP_OT_visual_model_browser(bpy.types.Operator):
 
 _PALETTE_ACTIONS = [
     ("Toggle GLSL Source Lighting (Real-time 32 lights)", "TOGGLE", "glsl_source_lighting"),
+    ("Toggle 2D Skybox Preview (GLSL)", "TOGGLE", "show_2d_skybox"),
+    ("Toggle 3D Skybox Preview (sky_camera)", "TOGGLE", "show_3d_skybox"),
+    ("Toggle Fog Preview (env_fog_controller)", "TOGGLE", "show_fog"),
+    ("Hot-Reload Models & Textures", "OP", "hammerpp.hot_reload_assets"),
     ("Toggle Optimization Heatmap + Map Metrics HUD", "TOGGLE", "show_heatmap"),
     ("Toggle 3D I/O Connection Curves", "TOGGLE", "show_io_lines"),
     ("Toggle Show NODRAW", "TOGGLE", "show_nodraw_brushes"),

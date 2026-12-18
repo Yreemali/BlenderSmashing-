@@ -31,6 +31,11 @@ _GPU_TEX_CACHE = {}
 _HELPER_SPRITES = {}
 _ENV_SPRITE_BATCHES = []
 _PARTICLE_BATCHES = []
+_BEAM_BATCHES = []
+_SKY2D_BATCHES = []   # list of (gpu_tex_or_None, flat_rgb, GPUBatch) for 6 skybox faces
+_SKY2D_NAME = ""
+_SKY3D_INFO = None    # (sky_cam_pos_np, scale_float, list_of_batches) or None
+_FOG_INFO = ((0.68, 0.75, 0.84), 512.0, 4096.0, 0.85, False)
 _BB_ROT_KEY = None
 _BB_CACHED_BATCHES = []
 _ROPE_BATCH = None
@@ -46,8 +51,8 @@ _SEL_LINE_BATCH = None
 _SEL_BBOX_BATCH = None
 _SEL_AXIS_BATCHES = []
 
-# Reusable std140 UBO buffer (132 vec4 = 2112 bytes)
-_LIGHT_UBO_ARR = np.zeros((132, 4), dtype=np.float32)
+# Reusable std140 UBO buffer (135 vec4 = 2160 bytes)
+_LIGHT_UBO_ARR = np.zeros((135, 4), dtype=np.float32)
 _LIGHT_UBO = None
 
 
@@ -76,6 +81,9 @@ def _get_shader_3d():
         vec4 lcol[32];
         vec4 ldir[32];
         vec4 lcone[32];
+        vec4 fog_col_en;
+        vec4 fog_params;
+        vec4 cam_pos_pad;
     };
     """)
     info.vertex_in(0, "VEC3", "pos")
@@ -167,6 +175,16 @@ def _get_shader_3d():
             lit_rgb = base_rgb * shade;
         } else {
             lit_rgb = base_rgb;
+        }
+
+        // Real-time GLSL env_fog_controller linear distance fog
+        if (u_lights.fog_col_en.w > 0.5 && mode != 1) {
+            float fdist = length(v_wpos - u_lights.cam_pos_pad.xyz);
+            float fstart = u_lights.fog_params.x;
+            float fend = max(u_lights.fog_params.y, fstart + 1.0);
+            float fmaxd = clamp(u_lights.fog_params.z, 0.0, 1.0);
+            float fog_f = clamp((fdist - fstart) / (fend - fstart), 0.0, 1.0) * fmaxd;
+            lit_rgb = mix(lit_rgb, u_lights.fog_col_en.rgb, fog_f);
         }
 
         float out_a = (amode == 2) ? clamp(tex.a * ascale, 0.08, 0.92) : 1.0;
@@ -271,7 +289,8 @@ def invalidate_3d_cache():
 
 def clear_3d_cache():
     """Release all GPU batches, UBOs, textures, and shaders cleanly on shutdown (0 memory leaks)."""
-    global _CACHE_KEY, _BATCHES_BY_CAT, _GPU_TEX_CACHE, _HELPER_SPRITES, _ENV_SPRITE_BATCHES, _PARTICLE_BATCHES, _ROPE_BATCH, _IO_ARCS
+    global _CACHE_KEY, _BATCHES_BY_CAT, _GPU_TEX_CACHE, _HELPER_SPRITES, _ENV_SPRITE_BATCHES, _PARTICLE_BATCHES, _BEAM_BATCHES, _ROPE_BATCH, _IO_ARCS
+    global _SKY2D_BATCHES, _SKY2D_NAME, _SKY3D_INFO
     global _BB_ROT_KEY, _BB_CACHED_BATCHES
     global _SEL_CACHE_KEY, _SEL_TRI_BATCH, _SEL_LINE_BATCH, _SEL_BBOX_BATCH, _SEL_AXIS_BATCHES
     global _SHADER_3D, _SHADER_SEL, _FALLBACK_TEX, _LIGHT_UBO, _SOURCE_LIGHTS, _MAP_METRICS
@@ -281,6 +300,10 @@ def clear_3d_cache():
     _HELPER_SPRITES = {}
     _ENV_SPRITE_BATCHES = []
     _PARTICLE_BATCHES = []
+    _BEAM_BATCHES = []
+    _SKY2D_BATCHES = []
+    _SKY2D_NAME = ""
+    _SKY3D_INFO = None
     _BB_ROT_KEY = None
     _BB_CACHED_BATCHES = []
     _ROPE_BATCH = None
@@ -731,6 +754,137 @@ def _rebuild_3d_batches(scene):
         for col, pts_l in p_buckets.items() if pts_l
     ]
 
+    # Parse env_fog_controller, env_laser/env_beam, and sky_camera (3D Skybox)
+    global _FOG_INFO, _BEAM_BATCHES, _SKY3D_INFO, _SKY2D_BATCHES, _SKY2D_NAME
+    fog_rgb = (0.68, 0.75, 0.84)
+    fog_start, fog_end, fog_maxd, fog_present = 512.0, 4096.0, 0.85, False
+    beam_buckets = {}
+    sky_cam_pos = None
+    sky_cam_scale = 16.0
+
+    for obj in scene.objects:
+        if obj.hide_viewport:
+            continue
+        cls_l = (obj.get("source_classname", "") or "").lower()
+        if cls_l == "env_fog_controller":
+            try:
+                kv = json.loads(obj.get("source_kv_json", "{}") or "{}")
+                c_ps = kv.get("fogcolor", "175 190 215").split()
+                if len(c_ps) >= 3:
+                    fog_rgb = (float(c_ps[0]) / 255.0, float(c_ps[1]) / 255.0, float(c_ps[2]) / 255.0)
+                fog_start = float(kv.get("fogstart", "512"))
+                fog_end = float(kv.get("fogend", "4096"))
+                fog_maxd = float(kv.get("fogmaxdensity", "0.85"))
+                fog_present = True
+            except Exception:
+                pass
+        elif cls_l == "sky_camera":
+            try:
+                kv = json.loads(obj.get("source_kv_json", "{}") or "{}")
+                sky_cam_scale = max(1.0, float(kv.get("scale", "16")))
+            except Exception:
+                sky_cam_scale = 16.0
+            sky_cam_pos = np.array(obj.matrix_world.translation, dtype=np.float32)
+        elif cls_l in ("env_laser", "env_beam"):
+            try:
+                kv = json.loads(obj.get("source_kv_json", "{}") or "{}")
+                p0 = np.array(obj.matrix_world.translation, dtype=np.float32)
+                c_ps = kv.get("rendercolor", "255 40 40").split()
+                bcol = (float(c_ps[0]) / 255.0, float(c_ps[1]) / 255.0, float(c_ps[2]) / 255.0) if len(c_ps) >= 3 else (1.0, 0.2, 0.2)
+                t_start = kv.get("LightningStart", "")
+                t_end = kv.get("LaserTarget", "") or kv.get("LightningEnd", "")
+                if t_start and t_start in target_positions:
+                    p0 = target_positions[t_start][0]
+                if t_end and t_end in target_positions:
+                    p1 = target_positions[t_end][0]
+                    beam_buckets.setdefault(bcol, []).extend((p0, p1))
+            except Exception:
+                pass
+
+    _FOG_INFO = (fog_rgb, fog_start, fog_end, fog_maxd, fog_present)
+    _BEAM_BATCHES = [
+        (bcol, batch_for_shader(sel_sh, "LINES", {"pos": np.array(segs, dtype=np.float32)}))
+        for bcol, segs in beam_buckets.items() if segs
+    ]
+
+    # Pre-bake 2D Skybox cube (6 faces, real VTF if found or clean atmospheric sky gradient)
+    st = getattr(scene, "hammerpp", None)
+    skyname = (getattr(st, "skyname", "") or "sky_day01_01").strip()
+    if skyname != _SKY2D_NAME or not _SKY2D_BATCHES:
+        from .. import textures as _tex
+        r = 1.0
+        # 6 inward-facing faces of unit cube: (suffix, 4 corners, fallback_rgb)
+        faces = [
+            ("up", [(-r, -r, r), (r, -r, r), (r, r, r), (-r, r, r)], (0.34, 0.56, 0.84)),
+            ("dn", [(-r, r, -r), (r, r, -r), (r, -r, -r), (-r, -r, -r)], (0.58, 0.64, 0.72)),
+            ("ft", [(-r, r, -r), (r, r, -r), (r, r, r), (-r, r, r)], (0.52, 0.68, 0.88)),
+            ("bk", [(r, -r, -r), (-r, -r, -r), (-r, -r, r), (r, -r, r)], (0.52, 0.68, 0.88)),
+            ("lf", [(-r, -r, -r), (-r, r, -r), (-r, r, r), (-r, -r, r)], (0.50, 0.66, 0.86)),
+            ("rt", [(r, r, -r), (r, -r, -r), (r, -r, r), (r, r, r)], (0.50, 0.66, 0.86)),
+        ]
+        uv6 = np.array([[0, 0], [1, 0], [1, 1], [0, 0], [1, 1], [0, 1]], dtype=np.float32)
+        n6 = np.array([[0, 0, 1]] * 6, dtype=np.float32)
+        sky2d = []
+        sh3 = _get_shader_3d()
+        for suf, cs, frgb in faces:
+            img = None
+            try:
+                m = _tex.get_or_create_source_material(f"skybox/{skyname}{suf}")
+                if m and m.use_nodes:
+                    for nd in m.node_tree.nodes:
+                        if nd.type == "TEX_IMAGE" and nd.image is not None and not nd.image.name.startswith("__"):
+                            img = nd.image
+                            break
+            except Exception:
+                img = None
+            p = [cs[0], cs[1], cs[2], cs[0], cs[2], cs[3]]
+            b = batch_for_shader(sh3, "TRIS", {"pos": np.array(p, dtype=np.float32), "nor": n6, "uv": uv6})
+            sky2d.append((img, frgb, b))
+        _SKY2D_BATCHES = sky2d
+        _SKY2D_NAME = skyname
+
+    # Pre-bake 3D Skybox geometry near sky_camera (if present on map)
+    if sky_cam_pos is not None:
+        s3_pos, s3_nor, s3_uv = [], [], []
+        for obj in scene.objects:
+            if obj.hide_viewport or obj.type != "MESH" or obj.data is None:
+                continue
+            if obj.get("source_type", "") not in ("brush", "displacement", "entity"):
+                continue
+            loc = np.array(obj.matrix_world.translation, dtype=np.float32)
+            if float(np.linalg.norm(loc - sky_cam_pos)) > 2048.0:
+                continue
+            mesh = obj.data
+            mesh.calc_loop_triangles()
+            nt = len(mesh.loop_triangles)
+            if nt == 0:
+                continue
+            nv = len(mesh.vertices)
+            v_arr = np.empty(nv * 3, dtype=np.float32)
+            mesh.vertices.foreach_get("co", v_arr)
+            v_arr = v_arr.reshape(nv, 3)
+            mw = np.array(obj.matrix_world, dtype=np.float32)
+            wv = v_arr @ mw[:3, :3].T + mw[:3, 3]
+            idx = np.empty(nt * 3, dtype=np.int32)
+            mesh.loop_triangles.foreach_get("vertices", idx)
+            s3_pos.append(wv[idx])
+            n_arr = np.empty(nt * 3, dtype=np.float32)
+            mesh.loop_triangles.foreach_get("normal", n_arr)
+            s3_nor.append(np.repeat(n_arr.reshape(nt, 3), 3, axis=0))
+            s3_uv.append(np.zeros((nt * 3, 2), dtype=np.float32))
+        if s3_pos:
+            sh3 = _get_shader_3d()
+            b3 = batch_for_shader(sh3, "TRIS", {
+                "pos": np.concatenate(s3_pos, axis=0),
+                "nor": np.concatenate(s3_nor, axis=0),
+                "uv": np.concatenate(s3_uv, axis=0),
+            })
+            _SKY3D_INFO = (sky_cam_pos, sky_cam_scale, b3)
+        else:
+            _SKY3D_INFO = None
+    else:
+        _SKY3D_INFO = None
+
     _MAP_METRICS = {
         "brushes": m_brushes,
         "entities": m_entities,
@@ -743,7 +897,7 @@ def _rebuild_3d_batches(scene):
     }
 
 
-def _update_light_ubo(cam_pos, glsl_lit: bool, heatmap: bool):
+def _update_light_ubo(cam_pos, glsl_lit: bool, heatmap: bool, show_fog: bool = False):
     global _LIGHT_UBO
     arr = _LIGHT_UBO_ARR
     sun_dir, sun_rgb, sun_str, amb_rgb, amb_str = _SUN_INFO
@@ -773,6 +927,10 @@ def _update_light_ubo(cam_pos, glsl_lit: bool, heatmap: bool):
             arr[100 + i] = (l["cos_in"], 0.0, 0.0, 0.0)
 
     arr[3] = (float(n_active), 1.0 if heatmap else 0.0, 0.0, 0.0)
+    fog_rgb, fog_start, fog_end, fog_maxd, _fog_present = _FOG_INFO
+    arr[132] = (fog_rgb[0], fog_rgb[1], fog_rgb[2], 1.0 if show_fog else 0.0)
+    arr[133] = (fog_start, fog_end, fog_maxd, 0.0)
+    arr[134] = (cam_pos[0], cam_pos[1], cam_pos[2], 0.0)
     raw = arr.tobytes()
     if _LIGHT_UBO is None:
         _LIGHT_UBO = GPUUniformBuf(raw)
@@ -898,10 +1056,48 @@ def _draw_hammerpp_3d_viewport():
         (eye.x, eye.y, eye.z),
         glsl_lit=bool(getattr(st, "glsl_source_lighting", False)),
         heatmap=bool(getattr(st, "show_heatmap", False)),
+        show_fog=bool(getattr(st, "show_fog", False)),
     )
 
     shader.bind()
     shader.uniform_block("u_lights", ubo)
+
+    # Pass 0a: Real-Time GLSL 2D Skybox (centered on camera eye, depth write OFF)
+    if getattr(st, "show_2d_skybox", False) and _SKY2D_BATCHES:
+        from mathutils import Matrix as _Mat
+        sky_m = mvp @ _Mat.Translation(eye) @ _Mat.Scale(20000.0, 4)
+        shader.uniform_float("u_mvp", sky_m)
+        gpu.state.depth_test_set("NONE")
+        gpu.state.depth_mask_set(False)
+        gpu.state.blend_set("NONE")
+        gpu.state.face_culling_set("NONE")
+        for s_img, s_rgb, s_batch in _SKY2D_BATCHES:
+            if s_img is not None:
+                shader.uniform_sampler("u_tex", _get_gpu_texture(s_img))
+                shader.uniform_float("u_params", (1.0, 0.0, 1.0, 0.0))
+                shader.uniform_float("u_flat_col", (1.0, 1.0, 1.0, 1.0))
+            else:
+                shader.uniform_sampler("u_tex", _get_fallback_texture())
+                shader.uniform_float("u_params", (2.0, 0.0, 1.0, 0.0))
+                shader.uniform_float("u_flat_col", (s_rgb[0], s_rgb[1], s_rgb[2], 1.0))
+            s_batch.draw(shader)
+
+    # Pass 0b: Real-Time GLSL 3D Skybox Preview (sky_camera scaled 16x behind main map)
+    if getattr(st, "show_3d_skybox", False) and _SKY3D_INFO is not None:
+        from mathutils import Matrix as _Mat, Vector as _SVec
+        sc_pos, sc_scale, sc_batch = _SKY3D_INFO
+        sky3_off = eye - _SVec((float(sc_pos[0]), float(sc_pos[1]), float(sc_pos[2]))) * sc_scale
+        sky3_m = mvp @ _Mat.Translation(sky3_off) @ _Mat.Scale(sc_scale, 4)
+        shader.uniform_float("u_mvp", sky3_m)
+        gpu.state.depth_test_set("LESS_EQUAL")
+        gpu.state.depth_mask_set(False)
+        gpu.state.blend_set("NONE")
+        gpu.state.face_culling_set("BACK")
+        shader.uniform_sampler("u_tex", _get_fallback_texture())
+        shader.uniform_float("u_params", (2.0, 0.0, 1.0, 0.0))
+        shader.uniform_float("u_flat_col", (0.58, 0.64, 0.72, 1.0))
+        sc_batch.draw(shader)
+
     shader.uniform_float("u_mvp", mvp)
 
     def _draw_cat(cat_name, depth_write: bool, blend_mode: str):
@@ -1023,6 +1219,22 @@ def _draw_hammerpp_3d_viewport():
             sel_sh.uniform_float("color", (min(1.0, rgb[0] + 0.2), min(1.0, rgb[1] + 0.2), min(1.0, rgb[2] + 0.2), 0.88))
             p_batch.draw(sel_sh)
         gpu.state.point_size_set(1.0)
+
+    # Glowing env_laser / env_beam lines (pre-baked VRAM LINES batches!)
+    if _BEAM_BATCHES:
+        sel_sh = _get_shader_sel()
+        sel_sh.bind()
+        gpu.state.depth_test_set("LESS_EQUAL")
+        gpu.state.depth_mask_set(False)
+        gpu.state.blend_set("ADDITIVE")
+        for bcol, b_batch in _BEAM_BATCHES:
+            gpu.state.line_width_set(4.5)
+            sel_sh.uniform_float("color", (bcol[0], bcol[1], bcol[2], 0.45))
+            b_batch.draw(sel_sh)
+            gpu.state.line_width_set(1.8)
+            sel_sh.uniform_float("color", (min(1.0, bcol[0] + 0.35), min(1.0, bcol[1] + 0.35), min(1.0, bcol[2] + 0.35), 0.98))
+            b_batch.draw(sel_sh)
+        gpu.state.line_width_set(1.0)
 
     # 3D I/O Connection Bezier Arcs (when IO toggle is ON!)
     if st.show_io_lines and _IO_ARCS:
