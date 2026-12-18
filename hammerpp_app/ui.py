@@ -496,8 +496,11 @@ class HAMMERPP_PT_display_filters(bpy.types.Panel):
     bl_idname = "HAMMERPP_PT_display_filters"
     bl_space_type = "PROPERTIES"
     bl_region_type = "WINDOW"
-    bl_context = "object"
-    bl_order = 3
+    bl_order = 4
+
+    @classmethod
+    def poll(cls, context):
+        return context.area is not None and context.area.height > 80 and context.area.width >= 140
 
     def draw(self, context):
         layout = self.layout
@@ -525,13 +528,21 @@ class HAMMERPP_PT_new_objects(bpy.types.Panel):
     def draw(self, context):
         layout = self.layout
         st = context.scene.hammerpp
+        # Authentic Hammer++ "Move selected: [toWorld] [toEntity]" row
+        mrow = layout.row(align=True)
+        mrow.label(text="Move selected:")
+        mrow.operator("hammerpp.move_to_world", text="toWorld")
+        mrow.operator("hammerpp.tie_to_entity", text="toEntity")
+        layout.separator()
         layout.prop(st, "new_object_category", text="Categories")
         if st.active_tool == "ENTITY":
             layout.prop(st, "current_entity_class", text="Objects")
         else:
             layout.prop(st, "new_object_type", text="Objects")
             layout.prop(st, "new_object_faces", text="Faces")
-        layout.operator("hammerpp.create_primitive", text="Create Object")
+        brow = layout.row(align=True)
+        brow.operator("hammerpp.create_primitive", text="Create Object")
+        brow.operator("hammerpp.create_prefab", text="Create Prefab")
         if st.active_tool == "FACE_EDIT":
             layout.operator("hammerpp.face_edit_sheet", text="Face Edit Sheet (Shift+A)")
         elif st.active_tool == "APPLY_TEXTURE":

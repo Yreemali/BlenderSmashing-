@@ -351,7 +351,7 @@ def _rebuild_3d_batches(scene):
         else:
             alpha_mode = 0
 
-        alpha_scale = 0.42 if is_glass else 1.0
+        alpha_scale = 0.65 if is_glass else 1.0
         rec = {
             "mat_name": mname,
             "batch": batch,

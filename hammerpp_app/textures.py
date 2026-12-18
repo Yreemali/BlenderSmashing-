@@ -714,6 +714,7 @@ def _try_load_real_vtf_image(mat_name: str):
         img = bpy.data.images.new(name=img_key, width=w, height=h, alpha=True)
         arr = np.frombuffer(raw, dtype=np.uint8).reshape((h, w, 4))[::-1].astype(np.float32) * (1.0 / 255.0)
         img.pixels.foreach_set(arr.ravel())
+        img.update()
         return img, is_alpha, is_nocull, False
     except Exception:
         return None, False, False, False

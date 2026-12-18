@@ -940,6 +940,37 @@ class HAMMERPP_OT_select_3d(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class HAMMERPP_OT_create_prefab(bpy.types.Operator):
+    """Save current selection as a reusable Source Engine .vmf Prefab (Hammer++ New Objects -> Create Prefab)."""
+    bl_idname = "hammerpp.create_prefab"
+    bl_label = "Create Prefab..."
+    bl_description = "Save selected brushes/entities as a reusable .vmf prefab"
+
+    prefab_name: bpy.props.StringProperty(name="Prefab Name", default="my_prefab")
+
+    def invoke(self, context, event):
+        return context.window_manager.invoke_props_dialog(self, width=300)
+
+    def execute(self, context):
+        import os
+        from . import vmf_bridge
+        sel = [o for o in context.view_layer.objects if o.select_get()]
+        if not sel:
+            self.report({"WARNING"}, "Select objects first to create a prefab")
+            return {"CANCELLED"}
+        pdir = os.path.expanduser("~/.local/share/blendersmashing/prefabs")
+        os.makedirs(pdir, exist_ok=True)
+        safe = "".join(c for c in self.prefab_name if c.isalnum() or c in ("_", "-")) or "prefab"
+        out_path = os.path.join(pdir, f"{safe}.vmf")
+        try:
+            vmf_bridge.export_scene_to_vmf(context, out_path)
+            self.report({"INFO"}, f"Saved prefab: {out_path}")
+        except Exception as exc:
+            self.report({"ERROR"}, f"Create Prefab failed: {exc}")
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
 class HAMMERPP_OT_noop(bpy.types.Operator):
     """Absorb Blender-only shortcuts (Tab, G, R, N, T) so they never leak into Hammer++."""
     bl_idname = "hammerpp.noop"
@@ -970,6 +1001,7 @@ CLASSES = (
     HAMMERPP_OT_select_all,
     HAMMERPP_OT_zoom_2d,
     HAMMERPP_OT_select_3d,
+    HAMMERPP_OT_create_prefab,
     HAMMERPP_OT_noop,
 )
 
