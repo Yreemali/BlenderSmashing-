@@ -222,13 +222,16 @@ class HAMMERPP_MT_help(bpy.types.Menu):
 
     def draw(self, context):
         layout = self.layout
+        layout.operator("hammerpp.toggle_language", text="Language: Русский / English", icon="WORLD")
+        layout.separator()
         layout.operator("hammerpp.about", text="About BlenderSmashing++")
 
 
 # ==================== TOPBAR (Menu Bar + Hammer++ Top Toolbar) ====================
 
 def draw_hammerpp_topbar(self, context):
-    layout = self.layout
+    from . import i18n_ru
+    layout = i18n_ru.wrap(self.layout)
     st = context.scene.hammerpp
     region = context.region
 

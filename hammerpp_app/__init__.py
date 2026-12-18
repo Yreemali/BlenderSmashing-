@@ -10,7 +10,7 @@ _SOURCE_CORE_BUILD = os.path.join(_ROOT, "build", "source_core")
 if os.path.isdir(_SOURCE_CORE_BUILD) and _SOURCE_CORE_BUILD not in sys.path:
     sys.path.insert(0, _SOURCE_CORE_BUILD)
 
-from . import state, theme, layout, ui, keymap
+from . import state, theme, layout, ui, keymap, i18n_ru
 from .viewport import grid2d, gpu_2d_renderer, gpu_3d_renderer, loading_overlay
 from .tools import editing_tools, face_edit_and_clip, interactive_tools, hammer_controls, toolbar_ops, sdk2013_ops, priority_b_ops, final_polish_ops, lighting_preview, nextgen_browsers, nextgen_brushes
 from .diagnostics import tools as diag_tools
@@ -106,6 +106,7 @@ def _populate_operator_descriptions():
 def register():
     _populate_operator_descriptions()
     state.register()
+    i18n_ru.register()
     editing_tools.register()
     face_edit_and_clip.register()
     interactive_tools.register()
@@ -119,6 +120,7 @@ def register():
     nextgen_brushes.register()
     diag_tools.register()
     ui.register()
+    i18n_ru.apply_language(i18n_ru.get_saved_language())
     gpu_2d_renderer.register()
     gpu_3d_renderer.register()
     loading_overlay.register()
@@ -164,5 +166,6 @@ def unregister():
     interactive_tools.unregister()
     face_edit_and_clip.unregister()
     editing_tools.unregister()
+    i18n_ru.unregister()
     state.unregister()
     gc.collect()
