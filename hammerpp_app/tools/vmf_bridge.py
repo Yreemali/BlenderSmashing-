@@ -402,6 +402,7 @@ def _import_vmf_into_scene_impl(context, vmf_path: str, loading_overlay):
     scene.hammerpp.current_vmf_path = vmf_path
     try:
         from .. import state as _state
+        _state.ensure_default_visgroups(scene)
         _state.update_hammerpp_window_title(scene)
     except Exception:
         pass

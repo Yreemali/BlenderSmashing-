@@ -414,7 +414,7 @@ DEFAULT_AUTO_VISGROUPS = [
 
 def ensure_default_visgroups(scene):
     st = scene.hammerpp
-    if len(st.visgroups) == 0:
+    if not any(v.is_auto for v in st.visgroups):
         for name, vis in DEFAULT_AUTO_VISGROUPS:
             item = st.visgroups.add()
             item.name = name
