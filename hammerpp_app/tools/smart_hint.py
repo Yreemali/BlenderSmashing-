@@ -1,15 +1,31 @@
-"""Smart Auto-Hint & Visleaf Optimizer (Умная авто-расстановка Hint-брашей) for BlenderSmashing++.
+"""Canonical Source Engine Smart Auto-Hint & Skip Optimizer for BlenderSmashing++.
 
-Unpacks individual world brushes from both standalone brush objects AND chunked world meshes
-(`source_chunk_solids_json`), automatically detects the MAIN playable skybox envelope
-(excluding any far-away 3D skybox room around `sky_camera`), and places localized Valve-authentic
-1x TOOLS/TOOLSHINT + 5x TOOLS/TOOLSSKIP brushes strictly inside the playable skybox:
-  1. Roofline Horizontal Hint — caps open skybox volume just above dominant building rooflines.
-  2. Corner Vis-Blocker Hints — localized vertical hints at tall building/street corners.
-  3. Doorway / Choke-Point Hints — localized vertical hints across narrow openings between facing walls.
+Follows strict Valve Developer Community (VDC) Visibility Optimization rules for vbsp/vvis:
+  1. Main Skybox Isolation:
+     - Unpacks individual world brushes from both standalone brush objects AND chunked world meshes
+       (`source_chunk_solids_json`).
+     - Detects the main playable skybox cluster and EXCLUDES any 3D skybox (`sky_camera`) or
+       off-map admin/secret rooms outside the main skybox.
+  2. Ground & Roofline Detection:
+     - Finds the dominant street/ground elevation (`ground_z`) from large horizontal floor slabs.
+     - Finds the upper building roofline (`roof_z`, ~88th percentile of tall exterior buildings).
+  3. 2D Structural Building Footprint Grid (64 HU cells, strictly between ground_z and roof_z):
+     - Ignores windows, trim, curbs, and sub-ground basements — only full-height structural walls
+       that actually block player line-of-sight on the street.
+  4. Three Canonical Valve HINT/SKIP Brush Types (ZERO window strips, ZERO floating slivers):
+     - Roofline Horizontal Hint Block: 1 full-skybox slab at `roof_z` (1 face TOOLSHINT + 5 TOOLSSKIP)
+       sealing the open sky volume above buildings.
+     - 45° Corner Wedge Hints: True 5-face triangular prisms (1 diagonal 45° TOOLSHINT face +
+       4 TOOLSSKIP faces) placed at exterior building corners across street intersections,
+       spanning strictly from `ground_z` to `roof_z` and stopping at opposite walls.
+     - Street Sector Portal Blocks: Full-height (`ground_z..roof_z`), wall-to-wall vertical
+       HINT/SKIP blocks aligned with major building facades, spanning ONLY open street corridors
+       (>= 256 HU wide) from one structural wall to the opposite wall/skybox without slicing through
+       buildings or windows.
 """
 
 import json
+import math
 import bpy
 from mathutils import Vector
 
@@ -22,7 +38,7 @@ except ImportError:
 _NON_STRUCTURAL_TOKENS = (
     "trigger", "clip", "playerclip", "npcclip", "hint", "skip",
     "invisible", "areaportal", "occluder", "origin", "fog", "skybox",
-    "blocklight", "blockbullets", "ladder", "nodraw",
+    "blocklight", "blockbullets", "ladder", "nodraw", "glass", "window",
 )
 
 
@@ -30,8 +46,12 @@ def _snap16(v: float) -> float:
     return round(v / 16.0) * 16.0
 
 
-def _collect_structural_walls_and_sky(scene):
-    """Collect individual structural walls & skybox bounds (unpacking source_chunk_solids_json!)."""
+def _snap64(v: float) -> float:
+    return round(v / 64.0) * 64.0
+
+
+def _collect_world_solids_and_sky(scene):
+    """Unpack all worldspawn brushes (including source_chunk_solids_json) into walls + skyboxes."""
     walls = []
     sky_boxes = []
 
@@ -74,7 +94,6 @@ def _collect_structural_walls_and_sky(scene):
             except Exception:
                 pass
 
-        # Standalone non-chunked brush
         mats = [m.name.lower() for m in obj.data.materials if m is not None]
         pts = [mw @ Vector(c) for c in obj.bound_box]
         mn = (min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts))
@@ -89,7 +108,7 @@ def _collect_structural_walls_and_sky(scene):
             continue
         walls.append({"mn": mn, "mx": mx, "sz": sz})
 
-    # Find sky_camera position (if any) so we EXCLUDE the 3D skybox room from the main playable envelope!
+    # Exclude 3D skybox room around sky_camera if present
     sky_cam_pos = None
     for obj in scene.objects:
         if (obj.get("source_classname", "") or "").lower() == "sky_camera":
@@ -97,55 +116,141 @@ def _collect_structural_walls_and_sky(scene):
             break
 
     if sky_cam_pos is not None:
-        def _not_in_3d_skybox(mn, mx):
-            cx = (mn[0] + mx[0]) * 0.5
-            cy = (mn[1] + mx[1]) * 0.5
-            cz = (mn[2] + mx[2]) * 0.5
-            return (Vector((cx, cy, cz)) - sky_cam_pos).length > 1800.0
+        def _far_from_skycam(mn, mx):
+            c = Vector(((mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5))
+            return (c - sky_cam_pos).length > 1800.0
 
-        main_walls = [w for w in walls if _not_in_3d_skybox(w["mn"], w["mx"])]
-        main_sky = [sb for sb in sky_boxes if _not_in_3d_skybox(sb[0], sb[1])]
-        if main_walls:
-            walls = main_walls
+        main_sky = [sb for sb in sky_boxes if _far_from_skycam(sb[0], sb[1])]
         if main_sky:
             sky_boxes = main_sky
 
     return walls, sky_boxes
 
 
-def _compute_playable_envelope(walls, sky_boxes):
-    """Compute tight playable interior bounds strictly INSIDE the main skybox walls/ceiling."""
+def _find_main_skybox_envelope(walls, sky_boxes):
+    """Find the largest connected skybox cluster (ignoring off-map rooms & 3D skyboxes)."""
+    if sky_boxes:
+        # Cluster skybox brushes by proximity (touching/within 512 HU) and pick the largest cluster
+        n = len(sky_boxes)
+        visited = [False] * n
+        best_cluster = None
+        best_vol = -1.0
+        for i in range(n):
+            if visited[i]:
+                continue
+            stack = [i]
+            visited[i] = True
+            comp = []
+            while stack:
+                cur = stack.pop()
+                comp.append(sky_boxes[cur])
+                a0, a1 = sky_boxes[cur]
+                for j in range(n):
+                    if visited[j]:
+                        continue
+                    b0, b1 = sky_boxes[j]
+                    if (a0[0] <= b1[0] + 512 and a1[0] >= b0[0] - 512 and
+                            a0[1] <= b1[1] + 512 and a1[1] >= b0[1] - 512 and
+                            a0[2] <= b1[2] + 512 and a1[2] >= b0[2] - 512):
+                        visited[j] = True
+                        stack.append(j)
+            mn_x = min(s[0][0] for s in comp)
+            mn_y = min(s[0][1] for s in comp)
+            mn_z = min(s[0][2] for s in comp)
+            mx_x = max(s[1][0] for s in comp)
+            mx_y = max(s[1][1] for s in comp)
+            mx_z = max(s[1][2] for s in comp)
+            vol = (mx_x - mn_x) * (mx_y - mn_y) * max(1.0, mx_z - mn_z)
+            if vol > best_vol:
+                best_vol = vol
+                # Interior bounds strictly INSIDE the skybox slabs
+                sky_top_z = max(s[0][2] for s in comp)
+                best_cluster = (
+                    (_snap16(mn_x + 32.0), _snap16(mn_y + 32.0), _snap16(mn_z)),
+                    (_snap16(mx_x - 32.0), _snap16(mx_y - 32.0), _snap16(sky_top_z - 16.0)),
+                )
+        if best_cluster is not None:
+            return best_cluster
+
     if not walls:
         return None
-    # Use 2nd-98th percentile of wall centers to ignore stray outlier brushes, then clamp to skybox ceiling
-    xs = sorted([(w["mn"][0] + w["mx"][0]) * 0.5 for w in walls])
-    ys = sorted([(w["mn"][1] + w["mx"][1]) * 0.5 for w in walls])
+    # Fallback for indoor-only maps without skybox brushes
+    xs = sorted((w["mn"][0] + w["mx"][0]) * 0.5 for w in walls)
+    ys = sorted((w["mn"][1] + w["mx"][1]) * 0.5 for w in walls)
     n = len(xs)
-    lo_i = max(0, int(n * 0.01))
-    hi_i = min(n - 1, int(n * 0.99))
+    mn_x = max(min(w["mn"][0] for w in walls), xs[max(0, int(n * 0.02))] - 256.0)
+    mx_x = min(max(w["mx"][0] for w in walls), xs[min(n - 1, int(n * 0.98))] + 256.0)
+    mn_y = max(min(w["mn"][1] for w in walls), ys[max(0, int(n * 0.02))] - 256.0)
+    mx_y = min(max(w["mx"][1] for w in walls), ys[min(n - 1, int(n * 0.98))] + 256.0)
+    mn_z = min(w["mn"][2] for w in walls)
+    mx_z = max(w["mx"][2] for w in walls)
+    return ((_snap16(mn_x), _snap16(mn_y), _snap16(mn_z)), (_snap16(mx_x), _snap16(mx_y), _snap16(mx_z)))
 
-    env_mn_x = max(min(w["mn"][0] for w in walls), xs[lo_i] - 256.0)
-    env_mx_x = min(max(w["mx"][0] for w in walls), xs[hi_i] + 256.0)
-    env_mn_y = max(min(w["mn"][1] for w in walls), ys[lo_i] - 256.0)
-    env_mx_y = min(max(w["mx"][1] for w in walls), ys[hi_i] + 256.0)
-    env_mn_z = min(w["mn"][2] for w in walls)
-    env_mx_z = max(w["mx"][2] for w in walls)
 
-    if sky_boxes:
-        # Ceiling is the bottom face of the highest main skybox slab
-        sky_top_z = max(sb[0][2] for sb in sky_boxes)
-        if sky_top_z > env_mn_z + 128.0:
-            env_mx_z = min(env_mx_z, sky_top_z - 16.0)
-        # Clamp X/Y strictly inside skybox extents
-        env_mn_x = max(env_mn_x, min(sb[0][0] for sb in sky_boxes) + 32.0)
-        env_mx_x = min(env_mx_x, max(sb[1][0] for sb in sky_boxes) - 32.0)
-        env_mn_y = max(env_mn_y, min(sb[0][1] for sb in sky_boxes) + 32.0)
-        env_mx_y = min(env_mx_y, max(sb[1][1] for sb in sky_boxes) - 32.0)
+def _detect_ground_and_roof_z(walls, env_mn, env_mx):
+    """Find main playable street level (ground_z) and upper building roofline (roof_z)."""
+    # 1. Dominant street/ground elevation from large horizontal floor slabs inside skybox
+    z_area = {}
+    for w in walls:
+        sx, sy, sz = w["sz"]
+        if sx >= 256.0 and sy >= 256.0 and sz <= 128.0:
+            top_z = _snap16(w["mx"][2])
+            if env_mn[2] - 256.0 <= top_z <= env_mx[2] - 256.0:
+                z_area[top_z] = z_area.get(top_z, 0.0) + sx * sy
+    if z_area:
+        ground_z = max(z_area.items(), key=lambda kv: kv[1])[0]
+    else:
+        ground_z = env_mn[2]
 
-    return (
-        (_snap16(env_mn_x), _snap16(env_mn_y), _snap16(env_mn_z)),
-        (_snap16(env_mx_x), _snap16(env_mx_y), _snap16(env_mx_z)),
+    # 2. Upper building roofline (88th percentile of tall exterior walls standing above ground_z)
+    tall_tops = sorted(
+        w["mx"][2] for w in walls
+        if w["sz"][2] >= 128.0 and w["mn"][2] <= ground_z + 192.0 and ground_z + 160.0 < w["mx"][2] < env_mx[2] - 64.0
     )
+    if tall_tops:
+        p88 = tall_tops[min(len(tall_tops) - 1, int(len(tall_tops) * 0.88))]
+        roof_z = min(_snap16(p88 + 16.0), env_mx[2] - 48.0)
+    else:
+        roof_z = _snap16(env_mx[2] - 64.0)
+
+    if roof_z < ground_z + 192.0:
+        roof_z = min(env_mx[2] - 32.0, ground_z + 256.0)
+    return ground_z, roof_z
+
+
+def _build_street_occupancy_grid(walls, env_mn, env_mx, ground_z, roof_z, cell=64.0):
+    """Build 2D occupancy grid of full-height structural buildings (ignoring windows/trim/basements)."""
+    gx0 = math.floor(env_mn[0] / cell) * cell
+    gy0 = math.floor(env_mn[1] / cell) * cell
+    nx = max(4, int(math.ceil((env_mx[0] - gx0) / cell)))
+    ny = max(4, int(math.ceil((env_mx[1] - gy0) / cell)))
+    # Cap grid size for speed on ultra-huge maps
+    if nx > 256 or ny > 256:
+        scale = max(nx, ny) / 256.0
+        cell = _snap64(cell * scale) or 128.0
+        gx0 = math.floor(env_mn[0] / cell) * cell
+        gy0 = math.floor(env_mn[1] / cell) * cell
+        nx = max(4, int(math.ceil((env_mx[0] - gx0) / cell)))
+        ny = max(4, int(math.ceil((env_mx[1] - gy0) / cell)))
+
+    grid = [[False] * nx for _ in range(ny)]
+    # Mark cells blocked by substantial structural walls rising from street level (height >= 128 HU)
+    for w in walls:
+        if w["sz"][2] < 128.0:
+            continue
+        # Must actually occupy the street-to-roof visibility band (not underground basement or tiny roof trim)
+        if w["mx"][2] < ground_z + 128.0 or w["mn"][2] > roof_z - 64.0:
+            continue
+        ix0 = max(0, int((w["mn"][0] - gx0) // cell))
+        ix1 = min(nx - 1, int((w["mx"][0] - gx0) // cell))
+        iy0 = max(0, int((w["mn"][1] - gy0) // cell))
+        iy1 = min(ny - 1, int((w["mx"][1] - gy0) // cell))
+        for iy in range(iy0, iy1 + 1):
+            row = grid[iy]
+            for ix in range(ix0, ix1 + 1):
+                row[ix] = True
+
+    return grid, gx0, gy0, nx, ny, cell
 
 
 def _ensure_autohints_visgroup(scene):
@@ -160,8 +265,8 @@ def _ensure_autohints_visgroup(scene):
     return vg
 
 
-def _create_hint_skip_brush(context, mn, mx, hint_normal: Vector, name: str):
-    """Build a proper Valve 1-face TOOLSHINT + 5-face TOOLSSKIP brush."""
+def _create_hint_skip_box(context, mn, mx, hint_normal: Vector, name: str):
+    """Build a canonical Valve 1-face TOOLSHINT + 5-face TOOLSSKIP rectangular brush."""
     from . import vmf_bridge, hammer_parity_ops
     solid = sc.BrushSolid.create_box(
         sc.Vec3(mn[0], mn[1], mn[2]),
@@ -185,12 +290,53 @@ def _create_hint_skip_brush(context, mn, mx, hint_normal: Vector, name: str):
     return obj
 
 
-def generate_smart_auto_hints(context, max_hints: int = 24, min_spacing: float = 256.0,
+def _create_hint_skip_wedge_45(context, x0, y0, x1, y1, z0, z1, diag_normal: Vector, name: str):
+    """Build a canonical Valve 45-degree triangular prism: 1 diagonal TOOLSHINT face + 4 TOOLSSKIP faces."""
+    from . import vmf_bridge, hammer_parity_ops
+    solid = sc.BrushSolid.create_box(
+        sc.Vec3(x0, y0, z0),
+        sc.Vec3(x1, y1, z1),
+        "TOOLS/TOOLSSKIP",
+    )
+    cx = (x0 + x1) * 0.5
+    cy = (y0 + y1) * 0.5
+    cz = (z0 + z1) * 0.5
+    dn = diag_normal.normalized()
+    # Plane passes through center of the square box with outward normal dn (cuts box cleanly into 45° wedge)
+    p = sc.Plane()
+    p.normal = sc.Vec3(dn.x, dn.y, 0.0)
+    p.dist = dn.x * cx + dn.y * cy
+    solid.clip_by_plane(p, "TOOLS/TOOLSHINT")
+    solid.build_windings()
+    if not solid.is_valid_convex():
+        return None
+
+    obj = vmf_bridge._build_brush_object(solid, name, context.scene.collection)
+    obj["source_classname"] = "worldspawn"
+    obj["source_auto_hint"] = True
+    obj["source_visgroup"] = "AutoHints"
+
+    # Guarantee ONLY the diagonal 45° face is TOOLSHINT and all 4 other faces are TOOLSSKIP
+    if obj.data is not None:
+        best_i = 0
+        best_d = -2.0
+        for pi, poly in enumerate(obj.data.polygons):
+            d = abs(poly.normal.dot(dn))
+            if d > best_d:
+                best_d = d
+                best_i = pi
+        for pi in range(len(obj.data.polygons)):
+            mat = "TOOLS/TOOLSHINT" if pi == best_i else "TOOLS/TOOLSSKIP"
+            hammer_parity_ops.paint_single_brush_face(obj, pi, mat, align_uv=True)
+    return obj
+
+
+def generate_smart_auto_hints(context, max_hints: int = 20, min_spacing: float = 512.0,
                               do_roofline: bool = True, do_corners: bool = True,
-                              do_doorways: bool = True, clear_previous: bool = True) -> dict:
-    """Analyze individual structural walls & place localized HINT/SKIP brushes strictly inside main skybox."""
+                              do_streets: bool = True, clear_previous: bool = True) -> dict:
+    """Place canonical Valve HINT/SKIP blocks & 45° corner wedges strictly inside the main skybox."""
     if sc is None:
-        return {"total": 0, "roofline": 0, "corners": 0, "doorways": 0}
+        return {"total": 0, "roofline": 0, "wedges": 0, "streets": 0}
 
     scene = context.scene
     if clear_previous:
@@ -199,188 +345,219 @@ def generate_smart_auto_hints(context, max_hints: int = 24, min_spacing: float =
                 bpy.data.objects.remove(obj, do_unlink=True)
         context.view_layer.update()
 
-    walls, sky_boxes = _collect_structural_walls_and_sky(scene)
-    env = _compute_playable_envelope(walls, sky_boxes)
-    if not walls or env is None:
-        return {"total": 0, "roofline": 0, "corners": 0, "doorways": 0}
+    all_walls, sky_boxes = _collect_world_solids_and_sky(scene)
+    env = _find_main_skybox_envelope(all_walls, sky_boxes)
+    if not all_walls or env is None:
+        return {"total": 0, "roofline": 0, "wedges": 0, "streets": 0}
 
     env_mn, env_mx = env
-    candidates = []  # (score, kind, axis, coord, mn, mx, normal_vec)
 
-    # 1. Roofline Horizontal Hint (caps open skybox ABOVE dominant building roofs, strictly inside skybox!)
-    roof_z = env_mx[2]
-    if do_roofline:
-        tall_tops = sorted(
-            w["mx"][2] for w in walls
-            if w["sz"][2] >= 128.0 and env_mn[2] + 128.0 < w["mx"][2] < env_mx[2] - 64.0
+    # STRICTLY filter walls to those inside the main skybox (eliminates off-map admin rooms & 3D skybox!)
+    walls = [
+        w for w in all_walls
+        if (w["mx"][0] > env_mn[0] and w["mn"][0] < env_mx[0] and
+            w["mx"][1] > env_mn[1] and w["mn"][1] < env_mx[1] and
+            w["mx"][2] > env_mn[2] - 1024.0 and w["mn"][2] < env_mx[2] + 64.0)
+    ]
+    if not walls:
+        return {"total": 0, "roofline": 0, "wedges": 0, "streets": 0}
+
+    ground_z, roof_z = _detect_ground_and_roof_z(walls, env_mn, env_mx)
+    grid, gx0, gy0, nx, ny, cell = _build_street_occupancy_grid(walls, env_mn, env_mx, ground_z, roof_z, cell=64.0)
+
+    def _is_solid(ix, iy):
+        if ix < 0 or ix >= nx or iy < 0 or iy >= ny:
+            return True
+        return grid[iy][ix]
+
+    def _ray_open_steps(ix, iy, dx, dy, max_steps=48):
+        steps = 0
+        cx, cy = ix + dx, iy + dy
+        while steps < max_steps and 0 <= cx < nx and 0 <= cy < ny and not grid[cy][cx]:
+            steps += 1
+            cx += dx
+            cy += dy
+        hit_wall = (0 <= cx < nx and 0 <= cy < ny and grid[cy][cx]) or (cx < 0 or cx >= nx or cy < 0 or cy >= ny)
+        return steps, hit_wall
+
+    counts = {"total": 0, "roofline": 0, "wedges": 0, "streets": 0}
+    created_any = False
+
+    # ------------------------------------------------------------------
+    # 1. CANONICAL ROOFLINE HORIZONTAL HINT BLOCK (1 large skybox-wide slab)
+    # ------------------------------------------------------------------
+    if do_roofline and max_hints >= 1:
+        _ensure_autohints_visgroup(scene)
+        created_any = True
+        _create_hint_skip_box(
+            context,
+            (env_mn[0], env_mn[1], roof_z),
+            (env_mx[0], env_mx[1], roof_z + 32.0),
+            Vector((0.0, 0.0, -1.0)),  # Bottom face is TOOLSHINT, top + 4 sides are TOOLSSKIP
+            "autohint_roofline_skybox",
         )
-        if tall_tops:
-            # 88th percentile of tall wall tops = upper building roofline (above 1-2 story roofs, below skybox ceiling)
-            p88 = tall_tops[min(len(tall_tops) - 1, int(len(tall_tops) * 0.88))]
-            roof_z = min(_snap16(p88 + 16.0), env_mx[2] - 32.0)
-            candidates.append((
-                1e12,
-                "roofline",
-                2,
-                roof_z,
-                (env_mn[0] + 16.0, env_mn[1] + 16.0, roof_z),
-                (env_mx[0] - 16.0, env_mx[1] - 16.0, roof_z + 16.0),
-                Vector((0.0, 0.0, 1.0)),
-            ))
+        counts["roofline"] = 1
+        counts["total"] = 1
 
-    # 2. Localized Vertical Corner Vis-Blocker Hints (at tall building walls, clamped to roofline & street width!)
-    if do_corners:
-        x_clusters = {}  # xb -> [score, y_min, y_max, z_min, z_max]
-        y_clusters = {}  # yb -> [score, x_min, x_max, z_min, z_max]
-        for w in walls:
-            sx, sy, sz = w["sz"]
-            if sz < 96.0:
+    # ------------------------------------------------------------------
+    # 2. DETECT TRUE EXTERIOR BUILDING CORNERS ON THE 2D STREET GRID
+    #    A real exterior corner has a solid 2x2 building block on one quadrant
+    #    and wide open street (>= 4 cells = 256 HU) extending along both open axes.
+    # ------------------------------------------------------------------
+    wedge_cands = []   # (score, x0, y0, x1, y1, diag_normal, cx, cy)
+    street_cands = []  # (score, axis, coord, span_a, span_b, normal, cx, cy)
+
+    for iy in range(2, ny - 2):
+        for ix in range(2, nx - 2):
+            if not grid[iy][ix]:
                 continue
-            if sy >= 128.0 and sx <= 96.0:
-                xb = _snap16((w["mn"][0] + w["mx"][0]) * 0.5)
-                if env_mn[0] + 128.0 < xb < env_mx[0] - 128.0:
-                    rec = x_clusters.get(xb)
-                    if rec is None:
-                        x_clusters[xb] = [sy * sz, w["mn"][1], w["mx"][1], w["mn"][2], min(w["mx"][2], roof_z)]
-                    else:
-                        rec[0] += sy * sz
-                        rec[1] = min(rec[1], w["mn"][1])
-                        rec[2] = max(rec[2], w["mx"][1])
-                        rec[3] = min(rec[3], w["mn"][2])
-                        rec[4] = max(rec[4], min(w["mx"][2], roof_z))
-            if sx >= 128.0 and sy <= 96.0:
-                yb = _snap16((w["mn"][1] + w["mx"][1]) * 0.5)
-                if env_mn[1] + 128.0 < yb < env_mx[1] - 128.0:
-                    rec = y_clusters.get(yb)
-                    if rec is None:
-                        y_clusters[yb] = [sx * sz, w["mn"][0], w["mx"][0], w["mn"][2], min(w["mx"][2], roof_z)]
-                    else:
-                        rec[0] += sx * sz
-                        rec[1] = min(rec[1], w["mn"][0])
-                        rec[2] = max(rec[2], w["mx"][0])
-                        rec[3] = min(rec[3], w["mn"][2])
-                        rec[4] = max(rec[4], min(w["mx"][2], roof_z))
+            # Check all 4 diagonal corner orientations (sx, sy) in {(-1,-1), (-1,1), (1,-1), (1,1)}
+            # where (ix + sx, iy), (ix, iy + sy), (ix + sx, iy + sy) are OPEN street,
+            # and (ix - sx, iy), (ix, iy - sy) are SOLID building walls.
+            for sx in (-1, 1):
+                for sy in (-1, 1):
+                    if _is_solid(ix + sx, iy) or _is_solid(ix, iy + sy) or _is_solid(ix + sx, iy + sy):
+                        continue
+                    if not (_is_solid(ix - sx, iy) and _is_solid(ix, iy - sy)):
+                        continue
+                    # Measure how long the two building facades are behind this corner
+                    wall_x_len = 0
+                    while wall_x_len < 16 and _is_solid(ix - sx * (wall_x_len + 1), iy):
+                        wall_x_len += 1
+                    wall_y_len = 0
+                    while wall_y_len < 16 and _is_solid(ix, iy - sy * (wall_y_len + 1)):
+                        wall_y_len += 1
+                    if wall_x_len < 2 or wall_y_len < 2:
+                        continue  # Skip tiny pillars/props — only real buildings!
 
-        for xb, (score, y0, y1, z0, z1) in x_clusters.items():
-            # Extend localized hint across the adjacent street/corridor (clamped strictly inside skybox!)
-            hy0 = max(env_mn[1] + 16.0, _snap16(y0 - 256.0))
-            hy1 = min(env_mx[1] - 16.0, _snap16(y1 + 256.0))
-            hz0 = max(env_mn[2] + 16.0, _snap16(z0))
-            hz1 = min(roof_z, _snap16(z1 + 32.0))
-            if hy1 - hy0 >= 128.0 and hz1 - hz0 >= 96.0:
-                candidates.append((
-                    score,
-                    "corners",
-                    0,
-                    xb,
-                    (xb - 8.0, hy0, hz0),
-                    (xb + 8.0, hy1, hz1),
-                    Vector((1.0, 0.0, 0.0)),
-                ))
-        for yb, (score, x0, x1, z0, z1) in y_clusters.items():
-            hx0 = max(env_mn[0] + 16.0, _snap16(x0 - 256.0))
-            hx1 = min(env_mx[0] - 16.0, _snap16(x1 + 256.0))
-            hz0 = max(env_mn[2] + 16.0, _snap16(z0))
-            hz1 = min(roof_z, _snap16(z1 + 32.0))
-            if hx1 - hx0 >= 128.0 and hz1 - hz0 >= 96.0:
-                candidates.append((
-                    score,
-                    "corners",
-                    1,
-                    yb,
-                    (hx0, yb - 8.0, hz0),
-                    (hx1, yb + 8.0, hz1),
-                    Vector((0.0, 1.0, 0.0)),
-                ))
+                    # Raycast across open street from corner in +sx and +sy directions
+                    open_x, hit_x = _ray_open_steps(ix, iy, sx, 0, max_steps=40)
+                    open_y, hit_y = _ray_open_steps(ix, iy, 0, sy, max_steps=40)
 
-    # 3. Localized Doorway / Corridor Choke-Point Hints (narrow openings 64..288 HU between facing walls)
-    if do_doorways:
-        tall = [w for w in walls if w["sz"][2] >= 80.0 and w["mn"][0] >= env_mn[0] and w["mx"][0] <= env_mx[0]]
-        tall.sort(key=lambda w: w["mn"][0])
-        for i in range(len(tall)):
-            wi = tall[i]
-            for j in range(i + 1, min(len(tall), i + 20)):
-                wj = tall[j]
-                gx = wj["mn"][0] - wi["mx"][0]
-                if gx > 288.0:
-                    break
-                gy = max(wj["mn"][1] - wi["mx"][1], wi["mn"][1] - wj["mx"][1])
-                gz = max(wj["mn"][2] - wi["mx"][2], wi["mn"][2] - wj["mx"][2])
-                if 64.0 <= gx <= 288.0 and -gy >= 16.0 and -gz >= 80.0:
-                    ymid = _snap16((max(wi["mn"][1], wj["mn"][1]) + min(wi["mx"][1], wj["mx"][1])) * 0.5)
-                    z0 = max(env_mn[2] + 16.0, _snap16(max(wi["mn"][2], wj["mn"][2])))
-                    z1 = min(roof_z, _snap16(min(wi["mx"][2], wj["mx"][2])))
-                    if z1 - z0 >= 64.0:
-                        candidates.append((
-                            (z1 - z0) * 600.0,
-                            "doorways",
-                            1,
-                            ymid,
-                            (_snap16(wi["mx"][0]), ymid - 4.0, z0),
-                            (_snap16(wj["mn"][0]), ymid + 4.0, z1),
-                            Vector((0.0, 1.0, 0.0)),
-                        ))
+                    # World corner point (exact exterior corner of building cell)
+                    wx = gx0 + (ix + (1 if sx > 0 else 0)) * cell
+                    wy = gy0 + (iy + (1 if sy > 0 else 0)) * cell
 
-    # Balanced category selection: roofline (1) + top corners + top doorways, with anti-over-splitting spacing
-    roof_cands = [c for c in candidates if c[1] == "roofline"]
-    corner_cands = sorted([c for c in candidates if c[1] == "corners"], key=lambda c: c[0], reverse=True)
-    door_cands = sorted([c for c in candidates if c[1] == "doorways"], key=lambda c: c[0], reverse=True)
+                    # (A) 45° Corner Wedge Hint: when open street extends >= 4 cells (256 HU) in BOTH directions
+                    if do_corners and open_x >= 4 and open_y >= 4:
+                        # Size the 45° wedge to cleanly cut the intersection (capped to open diagonal)
+                        diag_steps = 0
+                        max_d = min(open_x, open_y, 12)
+                        while diag_steps < max_d:
+                            nx_c = ix + sx * (diag_steps + 1)
+                            ny_c = iy + sy * (diag_steps + 1)
+                            if _is_solid(nx_c, ny_c) or _is_solid(nx_c, iy + sy) or _is_solid(ix + sx, ny_c):
+                                break
+                            diag_steps += 1
+                        if diag_steps >= 4:
+                            span = diag_steps * cell
+                            x0 = _snap16(min(wx, wx + sx * span))
+                            x1 = _snap16(max(wx, wx + sx * span))
+                            y0 = _snap16(min(wy, wy + sy * span))
+                            y1 = _snap16(max(wy, wy + sy * span))
+                            # Clamp strictly inside main skybox
+                            x0 = max(env_mn[0], x0)
+                            x1 = min(env_mx[0], x1)
+                            y0 = max(env_mn[1], y0)
+                            y1 = min(env_mx[1], y1)
+                            if x1 - x0 >= 192.0 and y1 - y0 >= 192.0:
+                                score = (wall_x_len + wall_y_len) * span
+                                wedge_cands.append((
+                                    score, x0, y0, x1, y1,
+                                    Vector((float(sx), float(sy), 0.0)),
+                                    (x0 + x1) * 0.5, (y0 + y1) * 0.5,
+                                ))
 
-    chosen = []
+                    # (B) Street Sector Portal Block: wall-to-wall across open street (4..36 cells = 256..2304 HU)
+                    if do_streets:
+                        # Continue Y-aligned facade into open +sy street (plane at X = wx)
+                        if hit_y and 4 <= open_y <= 36:
+                            sy0 = _snap16(min(wy, wy + sy * open_y * cell))
+                            sy1 = _snap16(max(wy, wy + sy * open_y * cell))
+                            sy0 = max(env_mn[1], sy0)
+                            sy1 = min(env_mx[1], sy1)
+                            if sy1 - sy0 >= 256.0 and env_mn[0] + 64.0 < wx < env_mx[0] - 64.0:
+                                score = wall_y_len * (sy1 - sy0)
+                                street_cands.append((
+                                    score, 0, _snap16(wx), sy0, sy1,
+                                    Vector((1.0, 0.0, 0.0)),
+                                    _snap16(wx), (sy0 + sy1) * 0.5,
+                                ))
+                        # Continue X-aligned facade into open +sx street (plane at Y = wy)
+                        if hit_x and 4 <= open_x <= 36:
+                            sx0 = _snap16(min(wx, wx + sx * open_x * cell))
+                            sx1 = _snap16(max(wx, wx + sx * open_x * cell))
+                            sx0 = max(env_mn[0], sx0)
+                            sx1 = min(env_mx[0], sx1)
+                            if sx1 - sx0 >= 256.0 and env_mn[1] + 64.0 < wy < env_mx[1] - 64.0:
+                                score = wall_x_len * (sx1 - sx0)
+                                street_cands.append((
+                                    score, 1, _snap16(wy), sx0, sx1,
+                                    Vector((0.0, 1.0, 0.0)),
+                                    (sx0 + sx1) * 0.5, _snap16(wy),
+                                ))
 
-    def _try_add(cand) -> bool:
-        _sc, kind, ax, coord, mn, mx, _n = cand
-        if mx[0] - mn[0] < 4.0 or mx[1] - mn[1] < 4.0 or mx[2] - mn[2] < 4.0:
-            return False
-        cx = (mn[0] + mx[0]) * 0.5
-        cy = (mn[1] + mx[1]) * 0.5
-        for ex in chosen:
-            if kind == "doorways" and ex[1] == "doorways":
-                ex_cx = (ex[4][0] + ex[5][0]) * 0.5
-                ex_cy = (ex[4][1] + ex[5][1]) * 0.5
-                if ((cx - ex_cx) ** 2 + (cy - ex_cy) ** 2) ** 0.5 < min_spacing:
-                    return False
-                continue
-            if ex[2] == ax and abs(ex[3] - coord) < min_spacing:
+    # ------------------------------------------------------------------
+    # 3. SELECT NON-OVERLAPPING TOP WEDGES + STREET PORTALS WITHIN BUDGET
+    # ------------------------------------------------------------------
+    wedge_cands.sort(key=lambda c: c[0], reverse=True)
+    street_cands.sort(key=lambda c: c[0], reverse=True)
+
+    rem = max(0, max_hints - counts["total"])
+    wedge_budget = int(rem * 0.55) if (do_corners and do_streets and street_cands) else (rem if do_corners else 0)
+    placed_centers = []  # (cx, cy, kind, axis, coord)
+
+    def _far_enough(cx, cy, kind, axis=-1, coord=0.0):
+        for ex_x, ex_y, ex_k, ex_ax, ex_c in placed_centers:
+            dist = math.hypot(cx - ex_x, cy - ex_y)
+            if dist < min_spacing:
                 return False
-        chosen.append(cand)
+            if kind == "streets" and ex_k == "streets" and axis == ex_ax and abs(coord - ex_c) < min_spacing * 0.75:
+                return False
         return True
 
-    for c in roof_cands:
-        if len(chosen) < max_hints:
-            _try_add(c)
+    # Place canonical 45° Corner Wedges
+    if wedge_cands and wedge_budget > 0:
+        if not created_any:
+            _ensure_autohints_visgroup(scene)
+            created_any = True
+        for _sc, x0, y0, x1, y1, dn, cx, cy in wedge_cands:
+            if counts["wedges"] >= wedge_budget or counts["total"] >= max_hints:
+                break
+            if not _far_enough(cx, cy, "wedges"):
+                continue
+            obj = _create_hint_skip_wedge_45(
+                context, x0, y0, x1, y1, ground_z, roof_z, dn,
+                f"autohint_wedge45_{counts['wedges'] + 1}",
+            )
+            if obj is not None:
+                counts["wedges"] += 1
+                counts["total"] += 1
+                placed_centers.append((cx, cy, "wedges", -1, 0.0))
 
-    rem = max(0, max_hints - len(chosen))
-    corner_quota = int(rem * 0.65) if (do_corners and do_doorways and door_cands) else rem
-    door_quota = rem - corner_quota
-
-    added_corners = 0
-    for c in corner_cands:
-        if added_corners >= corner_quota or len(chosen) >= max_hints:
-            break
-        if _try_add(c):
-            added_corners += 1
-
-    added_doors = 0
-    for c in door_cands:
-        if added_doors >= door_quota or len(chosen) >= max_hints:
-            break
-        if _try_add(c):
-            added_doors += 1
-
-    # Fill any leftover budget with remaining corners/doorways
-    for c in corner_cands + door_cands:
-        if len(chosen) >= max_hints:
-            break
-        _try_add(c)
-
-    counts = {"total": 0, "roofline": 0, "corners": 0, "doorways": 0}
-    if chosen:
-        _ensure_autohints_visgroup(scene)
-        for idx, (_sc, kind, _ax, _coord, mn, mx, nvec) in enumerate(chosen):
-            _create_hint_skip_brush(context, mn, mx, nvec, f"autohint_{kind}_{idx + 1}")
-            counts[kind] += 1
+    # Place full-height, wall-to-wall Street Sector Portal Hint Blocks (32 HU thick)
+    if street_cands and counts["total"] < max_hints:
+        if not created_any:
+            _ensure_autohints_visgroup(scene)
+            created_any = True
+        for _sc, axis, coord, a0, a1, nvec, cx, cy in street_cands:
+            if counts["total"] >= max_hints:
+                break
+            if not _far_enough(cx, cy, "streets", axis, coord):
+                continue
+            if axis == 0:
+                mn = (coord - 16.0, a0, ground_z)
+                mx = (coord + 16.0, a1, roof_z)
+            else:
+                mn = (a0, coord - 16.0, ground_z)
+                mx = (a1, coord + 16.0, roof_z)
+            _create_hint_skip_box(
+                context, mn, mx, nvec,
+                f"autohint_street_{counts['streets'] + 1}",
+            )
+            counts["streets"] += 1
             counts["total"] += 1
+            placed_centers.append((cx, cy, "streets", axis, coord))
 
     from ..viewport import gpu_2d_renderer, gpu_3d_renderer
     gpu_2d_renderer.invalidate_2d_wire_cache()
@@ -393,21 +570,36 @@ def generate_smart_auto_hints(context, max_hints: int = 24, min_spacing: float =
 
 
 class HAMMERPP_OT_smart_auto_hint(bpy.types.Operator):
-    """Smart Auto-Hint Generator: place localized Valve HINT/SKIP brushes strictly inside main skybox."""
+    """Canonical Source Engine Smart Auto-Hint & Skip Optimizer (Valve VDC rules)."""
     bl_idname = "hammerpp.smart_auto_hint"
     bl_label = "Smart Auto-Hint Optimizer"
-    bl_description = "Analyze individual structural walls & place localized Valve HINT/SKIP brushes strictly inside the playable skybox"
+    bl_description = "Place canonical Valve HINT/SKIP blocks & 45° corner wedges strictly inside the main skybox (no window strips)"
     bl_options = {"UNDO"}
 
-    max_hints: bpy.props.IntProperty(name="Max Hints Budget", default=24, min=2, max=96)
-    min_spacing: bpy.props.FloatProperty(name="Min Spacing (HU)", default=384.0, min=64.0, max=2048.0)
-    do_roofline: bpy.props.BoolProperty(name="Roofline Horizontal Hint (Cut Skybox)", default=True)
-    do_corners: bpy.props.BoolProperty(name="Corner Vis-Blocker Hints (Tall Walls)", default=True)
-    do_doorways: bpy.props.BoolProperty(name="Doorway / Choke-Point Hints", default=True)
+    max_hints: bpy.props.IntProperty(name="Max Hints Budget", default=20, min=1, max=64)
+    min_spacing: bpy.props.FloatProperty(name="Min Spacing (HU)", default=512.0, min=192.0, max=2048.0)
+    do_roofline: bpy.props.BoolProperty(name="Roofline Horizontal Hint Block (Cut Skybox)", default=True)
+    do_corners: bpy.props.BoolProperty(name="45° Corner Wedge Hints (Building Corners)", default=True)
+    do_streets: bpy.props.BoolProperty(name="Wall-to-Wall Street Sector Hints", default=True)
     clear_previous: bpy.props.BoolProperty(name="Replace Previous Auto-Hints", default=True)
 
     def invoke(self, context, event):
         return context.window_manager.invoke_props_dialog(self, width=420)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.label(text="Canonical Source Engine Auto-Hint (Valve VDC):", icon="MOD_SOLIDIFY")
+        col = layout.column(align=True)
+        col.prop(self, "do_roofline")
+        col.prop(self, "do_corners")
+        col.prop(self, "do_streets")
+        layout.separator()
+        layout.prop(self, "max_hints")
+        layout.prop(self, "min_spacing")
+        layout.prop(self, "clear_previous")
+        box = layout.box()
+        box.label(text="Rules: 1x TOOLSHINT + 4..5x TOOLSSKIP, ground-to-roof,", icon="INFO")
+        box.label(text="strictly inside main skybox, wall-to-wall, zero window strips.")
 
     def execute(self, context):
         res = generate_smart_auto_hints(
@@ -416,35 +608,39 @@ class HAMMERPP_OT_smart_auto_hint(bpy.types.Operator):
             min_spacing=self.min_spacing,
             do_roofline=self.do_roofline,
             do_corners=self.do_corners,
-            do_doorways=self.do_doorways,
+            do_streets=self.do_streets,
             clear_previous=self.clear_previous,
         )
+        if res["total"] == 0:
+            self.report({"WARNING"}, "No suitable structural streets/corners found for Auto-Hints.")
+            return {"CANCELLED"}
         self.report(
             {"INFO"},
-            f"Smart Auto-Hint: placed {res['total']} HINT/SKIP brush(es) "
-            f"(Roofline: {res['roofline']}, Corners: {res['corners']}, Doorways: {res['doorways']})",
+            f"Placed {res['total']} canonical HINT/SKIP brushes "
+            f"(roofline={res['roofline']}, 45° wedges={res['wedges']}, street portals={res['streets']}) "
+            f"in VisGroup 'AutoHints'.",
         )
         return {"FINISHED"}
 
 
 class HAMMERPP_OT_clear_auto_hints(bpy.types.Operator):
-    """Remove all generated Smart Auto-Hint brushes from the map."""
+    """Remove all generated Smart Auto-Hint brushes."""
     bl_idname = "hammerpp.clear_auto_hints"
     bl_label = "Clear Auto-Hints"
-    bl_description = "Delete all brushes generated by Smart Auto-Hint Optimizer"
+    bl_description = "Delete all generated Smart Auto-Hint (HINT/SKIP) brushes"
     bl_options = {"UNDO"}
 
     def execute(self, context):
-        removed = 0
+        n = 0
         for obj in list(context.scene.objects):
             if obj.get("source_auto_hint", False):
                 bpy.data.objects.remove(obj, do_unlink=True)
-                removed += 1
+                n += 1
         context.view_layer.update()
         from ..viewport import gpu_2d_renderer, gpu_3d_renderer
         gpu_2d_renderer.invalidate_2d_wire_cache()
         gpu_3d_renderer.invalidate_3d_cache()
-        self.report({"INFO"}, f"Removed {removed} Auto-Hint brush(es)")
+        self.report({"INFO"}, f"Removed {n} Auto-Hint brush(es).")
         return {"FINISHED"}
 
 
