@@ -755,6 +755,139 @@ class HAMMERPP_OT_object_info(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class HAMMERPP_OT_quick_place_source_preset(bpy.types.Operator):
+    """1-Click placement of standard Source Engine tool brushes & volumes (Hint/Skip, Areaportal, Water, Clip, Trigger, etc.)."""
+    bl_idname = "hammerpp.quick_place_source_preset"
+    bl_label = "Place Standard Source Brush / Volume"
+    bl_description = "Place a ready-to-compile Valve Source tool brush or entity volume in front of the 3D camera"
+    bl_options = {"UNDO"}
+
+    preset: bpy.props.EnumProperty(
+        name="Preset",
+        items=[
+            ("HINT_SKIP", "Hint / Skip Brush (1 Hint + 5 Skip)", "Proper Valve visleaf hint brush: 1 face TOOLSHINT, 5 faces TOOLSSKIP"),
+            ("AREAPORTAL", "Areaportal (func_areaportal)", "TOOLSAREAPORTAL brush tied to func_areaportal"),
+            ("OCCLUDER", "Occluder (func_occluder)", "TOOLSOCCLUDER brush tied to func_occluder"),
+            ("PLAYERCLIP", "Player Clip (Invisible Wall)", "TOOLSPLAYERCLIP brush blocking players"),
+            ("CLIP", "Clip Brush (All)", "TOOLSCLIP brush blocking players & NPCs"),
+            ("NPCCLIP", "NPC Clip Brush", "TOOLSNPCCLIP brush blocking NPCs"),
+            ("TRIGGER_MULT", "Trigger Multiple", "TOOLSTRIGGER brush tied to trigger_multiple (Clients)"),
+            ("TRIGGER_HURT", "Trigger Hurt", "TOOLSTRIGGER brush tied to trigger_hurt (Clients)"),
+            ("WATER", "Water Volume (Top Water + 5 Nodraw)", "Proper Valve water brush: top face water, other 5 faces TOOLSNODRAW"),
+            ("SKYBOX", "Skybox Brush (TOOLSSKYBOX)", "Sealing TOOLSSKYBOX brush"),
+            ("NODRAW", "Nodraw Brush (TOOLSNODRAW)", "Sealing TOOLSNODRAW brush"),
+            ("LADDER", "Ladder Brush (Invisible Ladder)", "TOOLSINVISIBLELADDER climbable brush"),
+            ("BLOCKLIGHT", "Block Light Brush", "TOOLSBLOCKLIGHT shadow-casting brush"),
+            ("CUBEMAP", "env_cubemap", "Place env_cubemap reflection probe"),
+            ("LIGHT", "light (Point Light)", "Place omnidirectional Source light"),
+            ("LIGHT_SPOT", "light_spot (Spotlight)", "Place directional Source spotlight"),
+            ("LIGHT_ENV", "light_environment (Sun)", "Place Source sun light_environment"),
+            ("FOG_CTRL", "env_fog_controller", "Place env_fog_controller"),
+            ("SKY_CAM", "sky_camera (3D Skybox)", "Place 3D skybox sky_camera (scale 16)"),
+        ],
+        default="HINT_SKIP",
+    )
+
+    def execute(self, context):
+        st = context.scene.hammerpp
+        g = max(1.0, float(st.grid_size))
+
+        # Place right in front of 3D camera (snapped to grid)
+        center = Vector((0.0, 0.0, 64.0))
+        if not bpy.app.background and context.screen:
+            for a in context.screen.areas:
+                if a.type == "VIEW_3D" and a.spaces.active.region_3d.view_perspective == "PERSP":
+                    r3d = a.spaces.active.region_3d
+                    center = r3d.view_location.copy()
+                    break
+        cx = round(center.x / g) * g
+        cy = round(center.y / g) * g
+        cz = round(center.z / g) * g
+
+        # Point entity presets
+        ent_presets = {
+            "CUBEMAP": ("env_cubemap", {"classname": "env_cubemap", "cubemapsize": "0"}),
+            "LIGHT": ("light", {"classname": "light", "_light": "255 240 210 250", "_quadratic_attn": "1"}),
+            "LIGHT_SPOT": ("light_spot", {"classname": "light_spot", "_light": "255 245 220 400", "angles": "-45 0 0", "_inner_cone": "30", "_cone": "45"}),
+            "LIGHT_ENV": ("light_environment", {"classname": "light_environment", "_light": "255 248 228 600", "_ambient": "140 165 200 180", "pitch": "-45", "angles": "0 135 0"}),
+            "FOG_CTRL": ("env_fog_controller", {"classname": "env_fog_controller", "fogenable": "1", "fogcolor": "175 190 215", "fogstart": "512", "fogend": "4096", "fogmaxdensity": "0.85"}),
+            "SKY_CAM": ("sky_camera", {"classname": "sky_camera", "scale": "16", "fogenable": "1"}),
+        }
+        if self.preset in ent_presets:
+            cls_n, kv = ent_presets[self.preset]
+            mesh = textures.get_or_create_editor_helper_mesh(cls_n)
+            eobj = bpy.data.objects.new(f"{cls_n}_{int(cx)}_{int(cy)}", mesh)
+            eobj.location = (cx, cy, cz)
+            eobj["source_type"] = "entity"
+            eobj["source_classname"] = cls_n
+            eobj["source_kv_json"] = json.dumps(kv)
+            eobj["source_connections_json"] = "[]"
+            context.scene.collection.objects.link(eobj)
+            for o in context.view_layer.objects:
+                if o is not None: o.select_set(False)
+            eobj.select_set(True)
+            context.view_layer.objects.active = eobj
+            _invalidate_render(context)
+            self.report({"INFO"}, f"Placed {cls_n} at ({int(cx)}, {int(cy)}, {int(cz)})")
+            return {"FINISHED"}
+
+        # Brush / Volume presets
+        if sc is None:
+            self.report({"ERROR"}, "_source_core unavailable")
+            return {"CANCELLED"}
+        from . import vmf_bridge
+
+        # (base_mat, top_or_front_mat, size_xyz, classname, extra_kv)
+        brush_specs = {
+            "HINT_SKIP": ("TOOLS/TOOLSSKIP", "TOOLS/TOOLSHINT", (16, 128, 128), "worldspawn", None, "FRONT"),
+            "AREAPORTAL": ("TOOLS/TOOLSAREAPORTAL", None, (16, 96, 128), "func_areaportal", {"StartOpen": "1"}, None),
+            "OCCLUDER": ("TOOLS/TOOLSOCCLUDER", None, (16, 128, 128), "func_occluder", {"StartActive": "1"}, None),
+            "PLAYERCLIP": ("TOOLS/TOOLSPLAYERCLIP", None, (16, 128, 128), "worldspawn", None, None),
+            "CLIP": ("TOOLS/TOOLSCLIP", None, (16, 128, 128), "worldspawn", None, None),
+            "NPCCLIP": ("TOOLS/TOOLSNPCCLIP", None, (16, 128, 128), "worldspawn", None, None),
+            "TRIGGER_MULT": ("TOOLS/TOOLSTRIGGER", None, (128, 128, 128), "trigger_multiple", {"spawnflags": "1", "wait": "1"}, None),
+            "TRIGGER_HURT": ("TOOLS/TOOLSTRIGGER", None, (128, 128, 128), "trigger_hurt", {"spawnflags": "1", "damage": "10", "damagetype": "0"}, None),
+            "WATER": ("TOOLS/TOOLSNODRAW", "NATURE/WATER_CANALS_WATER2", (256, 256, 64), "worldspawn", None, "TOP"),
+            "SKYBOX": ("TOOLS/TOOLSSKYBOX", None, (256, 256, 32), "worldspawn", None, None),
+            "NODRAW": ("TOOLS/TOOLSNODRAW", None, (128, 128, 32), "worldspawn", None, None),
+            "LADDER": ("TOOLS/TOOLSINVISIBLELADDER", None, (8, 32, 128), "worldspawn", None, None),
+            "BLOCKLIGHT": ("TOOLS/TOOLSBLOCKLIGHT", None, (16, 128, 128), "worldspawn", None, None),
+        }
+        base_mat, special_mat, (sx, sy, sz), cls_n, extra_kv, special_face = brush_specs[self.preset]
+        hx, hy, hz = sx * 0.5, sy * 0.5, sz * 0.5
+        solid = sc.BrushSolid.create_box(
+            sc.Vec3(cx - hx, cy - hy, cz - hz),
+            sc.Vec3(cx + hx, cy + hy, cz + hz),
+            base_mat,
+        )
+        obj = vmf_bridge._build_brush_object(solid, f"{self.preset.lower()}_{int(cx)}_{int(cy)}", context.scene.collection)
+        obj["source_classname"] = cls_n
+        if extra_kv:
+            kv = {"classname": cls_n, **extra_kv}
+            obj["source_kv_json"] = json.dumps(kv)
+            obj["source_connections_json"] = "[]"
+
+        # Apply special face material (e.g., 1 HINT face on HINT_SKIP, or TOP water face on WATER!)
+        if special_mat and special_face and obj.data is not None:
+            best_idx = 0
+            best_dot = -2.0
+            target_n = Vector((0.0, 0.0, 1.0)) if special_face == "TOP" else Vector((1.0, 0.0, 0.0))
+            for pi, poly in enumerate(obj.data.polygons):
+                d = poly.normal.dot(target_n)
+                if d > best_dot:
+                    best_dot = d
+                    best_idx = pi
+            paint_single_brush_face(obj, best_idx, special_mat, align_uv=True)
+
+        for o in context.view_layer.objects:
+            if o is not None: o.select_set(False)
+        obj.select_set(True)
+        context.view_layer.objects.active = obj
+        _invalidate_render(context)
+        self.report({"INFO"}, f"Placed {self.preset} ({int(sx)}x{int(sy)}x{int(sz)} HU) at ({int(cx)}, {int(cy)}, {int(cz)})")
+        return {"FINISHED"}
+
+
 CLASSES = (
     HAMMERPP_OT_face_pick_paint_3d,
     HAMMERPP_OT_disp_sew,
@@ -767,6 +900,7 @@ CLASSES = (
     HAMMERPP_OT_view_vmt_source,
     HAMMERPP_OT_recover_autosave,
     HAMMERPP_OT_object_info,
+    HAMMERPP_OT_quick_place_source_preset,
 )
 
 

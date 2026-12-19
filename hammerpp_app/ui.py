@@ -185,6 +185,45 @@ class HAMMERPP_MT_window(bpy.types.Menu):
         layout.operator("hammerpp.reset_quad_view", text="Tile 4 Viewports")
 
 
+class HAMMERPP_MT_quick_source_presets(bpy.types.Menu):
+    """1-Click Standard Source Engine Tool Brushes, Volumes & Entities (Hint/Skip, Areaportal, Water, Clip, Trigger)."""
+    bl_label = "Insert Standard Source Object"
+    bl_idname = "HAMMERPP_MT_quick_source_presets"
+
+    def draw(self, context):
+        layout = self.layout
+        presets = (
+            ("HINT_SKIP", "Hint / Skip Brush (1 Hint + 5 Skip)", "MOD_WIREFRAME"),
+            ("AREAPORTAL", "Areaportal (func_areaportal)", "MESH_PLANE"),
+            ("OCCLUDER", "Occluder (func_occluder)", "HIDE_ON"),
+            ("PLAYERCLIP", "Player Clip (Invisible Wall)", "LOCKED"),
+            ("CLIP", "Clip Brush (All)", "LOCKED"),
+            ("NPCCLIP", "NPC Clip Brush", "LOCKED"),
+            None,
+            ("TRIGGER_MULT", "Trigger Multiple", "MOD_PHYSICS"),
+            ("TRIGGER_HURT", "Trigger Hurt", "ERROR"),
+            ("WATER", "Water Volume (Top Water + 5 Nodraw)", "MOD_FLUID"),
+            ("SKYBOX", "Skybox Brush (TOOLSSKYBOX)", "WORLD"),
+            ("NODRAW", "Nodraw Brush (TOOLSNODRAW)", "MESH_CUBE"),
+            ("LADDER", "Ladder Brush (Invisible Ladder)", "SORT_ASC"),
+            ("BLOCKLIGHT", "Block Light Brush", "LIGHT"),
+            None,
+            ("LIGHT", "light (Point Light)", "LIGHT_POINT"),
+            ("LIGHT_SPOT", "light_spot (Spotlight)", "LIGHT_SPOT"),
+            ("LIGHT_ENV", "light_environment (Sun)", "LIGHT_SUN"),
+            ("CUBEMAP", "env_cubemap", "SHADING_RENDERED"),
+            ("FOG_CTRL", "env_fog_controller", "VOLUME_DATA"),
+            ("SKY_CAM", "sky_camera (3D Skybox)", "CAMERA_DATA"),
+        )
+        for item in presets:
+            if item is None:
+                layout.separator()
+            else:
+                pid, lbl, ico = item
+                op = layout.operator("hammerpp.quick_place_source_preset", text=lbl, icon=ico)
+                op.preset = pid
+
+
 class HAMMERPP_MT_context_menu(bpy.types.Menu):
     """Authentic SDK 2013 / Hammer++ Right-Click Context Menu (IDR_POPUPS)."""
     bl_label = "BlenderSmashing++ Object"
@@ -247,6 +286,7 @@ class HAMMERPP_MT_context_menu(bpy.types.Menu):
             layout.operator("hammerpp.safe_redo", text="Redo   (Ctrl+Y)", icon="LOOP_FORWARDS")
             layout.separator()
             layout.operator("hammerpp.create_box_brush", text="Create Block Brush", icon="MESH_CUBE")
+            layout.menu("HAMMERPP_MT_quick_source_presets", text="Insert Standard Source Object", icon="ADD")
             layout.operator("hammerpp.model_browser", text="Insert Model...", icon="OUTLINER_OB_MESH")
             layout.separator()
             layout.operator("hammerpp.center_on_map", text="Center Viewports on Map   (Home)", icon="VIEW_CAMERA")
@@ -710,6 +750,20 @@ class HAMMERPP_PT_new_objects(bpy.types.Panel):
         brow = layout.row(align=True)
         brow.operator("hammerpp.create_primitive", text="Create Object")
         brow.operator("hammerpp.create_prefab", text="Create Prefab")
+        layout.separator()
+        layout.label(text="Quick Source Brushes:")
+        q1 = layout.row(align=True)
+        for pid, lbl in (("HINT_SKIP", "Hint/Skip"), ("AREAPORTAL", "Portal"), ("PLAYERCLIP", "PClip")):
+            op = q1.operator("hammerpp.quick_place_source_preset", text=lbl)
+            op.preset = pid
+        q2 = layout.row(align=True)
+        for pid, lbl in (("TRIGGER_MULT", "Trigger"), ("WATER", "Water"), ("SKYBOX", "Sky")):
+            op = q2.operator("hammerpp.quick_place_source_preset", text=lbl)
+            op.preset = pid
+        q3 = layout.row(align=True)
+        for pid, lbl in (("NODRAW", "Nodraw"), ("LADDER", "Ladder"), ("LIGHT", "Light")):
+            op = q3.operator("hammerpp.quick_place_source_preset", text=lbl)
+            op.preset = pid
         if st.active_tool == "FACE_EDIT":
             layout.operator("hammerpp.face_edit_sheet", text="Face Edit Sheet (Shift+A)")
         elif st.active_tool == "APPLY_TEXTURE":
@@ -936,6 +990,7 @@ CLASSES = (
     HAMMERPP_MT_lighting,
     HAMMERPP_MT_window,
     HAMMERPP_MT_help,
+    HAMMERPP_MT_quick_source_presets,
     HAMMERPP_MT_context_menu,
     HAMMERPP_OT_open_context_menu,
     HAMMERPP_PT_maptools,
