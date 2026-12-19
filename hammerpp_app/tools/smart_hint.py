@@ -1,22 +1,29 @@
-"""Modified Original Source Engine (vbsp SelectSplitSide) BSP + Aperture Ray-Wall Auto-Hint Optimizer.
+"""Modified Original Source Engine (vbsp SelectSplitSide) BSP + 3D Composite Aperture Frustum Hint Optimizer.
 
-Combines two complementary Source Engine visibility optimization passes:
-  1. Modified Original `vbsp::SelectSplitSide` BSP-Tree Partitioning:
-     - Unpacks all worldspawn brushes (including `source_chunk_solids_json`).
-     - Isolates the main playable skybox cluster (excluding 3D skyboxes & off-map admin rooms).
-     - Places 1 full skybox-wide Roofline Horizontal HINT/SKIP block at `Z = roof_z`.
-     - Recursively splits the LARGEST remaining BSP regions (max-heap by area -> 100% even
-       coverage across the ENTIRE map) along real structural wall planes into clean, strictly
-       orthogonal rectangular HINT/SKIP blocks (`1 TOOLSHINT + 5 TOOLSSKIP`).
-  2. Aperture Ray-Wall Visibility Hinting (Doors / Windows / Archways Sightline Fans):
-     - Detects real openings/holes ("дыры" — doors, archways, windows) between coplanar
-       structural walls facing open space.
-     - Casts 2–3 visibility ray-walls (sightline fan: left jamb ray, right jamb ray, optional
-       center ray) from each opening into open space until hitting opposite structural walls.
-     - Builds valid 6-face convex HINT/SKIP ray-wall brushes (`1 TOOLSHINT + 5 TOOLSSKIP`)
-       aligned along each ray to cull off-angle visibility through the opening.
-     - Renders a zero-allocation pre-baked 3D GPU overlay showing the detected openings and
-       their cyan/green ray-wall planes in the 3D viewport.
+Synthesizes proven optimization patterns from Valve & competitive Source maps (de_dust2, de_inferno,
+cp_badwater, d1_town, rp_downtown) into a two-stage automatic HINT/SKIP generator:
+
+  Stage 1 — Modified Original `vbsp::SelectSplitSide` BSP-Tree Partitioning:
+    - Unpacks all worldspawn brushes (including `source_chunk_solids_json`).
+    - Isolates the main playable skybox cluster (excluding 3D skyboxes & off-map admin rooms).
+    - Places 1 full skybox-wide Roofline Horizontal HINT/SKIP slab at `Z = roof_z`.
+    - Recursively splits the LARGEST remaining BSP regions (max-heap by area -> 100% even
+      coverage across the ENTIRE map) along real structural wall planes into clean, strictly
+      orthogonal rectangular HINT/SKIP blocks (`1 TOOLSHINT + 5 TOOLSSKIP`).
+
+  Stage 2 — 3D Composite Aperture Frustum Blocks (Doors / Windows / Archways):
+    - Instead of useless thin strips, builds a 3-to-4 brush COMPOSITE 3D VISIBILITY FUNNEL
+      flush against the wall & jambs of each major opening (door, archway, window):
+        1. Threshold Seal Block (flush in opening plane: 1 TOOLSHINT + 5 TOOLSSKIP).
+        2. Left Side Angled Frustum Prism (5-face solid wedge flush against left wall,
+           diagonal TOOLSHINT face fanning outward from the left jamb at ~38°).
+        3. Right Side Angled Frustum Prism (5-face solid wedge flush against right wall,
+           diagonal TOOLSHINT face fanning outward from the right jamb at ~38°).
+        4. Overhead Angled Pitch Wedge (5-face solid wedge above the top lintel, slanted
+           TOOLSHINT face rising from the top jamb up to `roof_z` so indoor leaves never
+           see visleafs behind opposite rooftops).
+    - Renders a zero-allocation pre-baked 3D GPU overlay highlighting every composite frustum
+      cutting plane in the 3D viewport.
 """
 
 import heapq
@@ -39,8 +46,8 @@ _NON_STRUCTURAL_TOKENS = (
     "blocklight", "blockbullets", "ladder", "nodraw", "glass", "window",
 )
 
-# Pre-baked 3D overlay cache for Aperture Ray-Walls (0 per-frame allocations!)
-_RAY_WALLS_DATA = []   # list of (origin_vec, p0_vec, p1_vec, z0, z1)
+# Pre-baked 3D overlay cache for Composite Frustum HINT faces (0 per-frame allocations!)
+_FRUSTUM_POLYS = []   # list of list[(x, y, z)] polygons (the active TOOLSHINT faces)
 _RAY_DRAW_HANDLE = None
 _RAY_BATCH_FILL = None
 _RAY_BATCH_LINES = None
@@ -51,25 +58,26 @@ def _snap16(v: float) -> float:
     return round(v / 16.0) * 16.0
 
 
-def _rebuild_ray_overlay_batches():
-    """Pre-bake VRAM batches for Aperture Ray-Walls (called ONLY when hints change)."""
+def _rebuild_frustum_overlay_batches():
+    """Pre-bake VRAM batches for composite frustum HINT faces (called ONLY when hints change)."""
     global _RAY_BATCH_FILL, _RAY_BATCH_LINES, _RAY_SHADER
     _RAY_BATCH_FILL = None
     _RAY_BATCH_LINES = None
-    if not _RAY_WALLS_DATA or bpy.app.background:
+    if not _FRUSTUM_POLYS or bpy.app.background:
         return
     try:
         if _RAY_SHADER is None:
             _RAY_SHADER = gpu.shader.from_builtin("UNIFORM_COLOR")
         tri_pts = []
         line_pts = []
-        for _orig, p0, p1, z0, z1 in _RAY_WALLS_DATA:
-            v00 = (p0[0], p0[1], z0)
-            v10 = (p1[0], p1[1], z0)
-            v11 = (p1[0], p1[1], z1)
-            v01 = (p0[0], p0[1], z1)
-            tri_pts.extend((v00, v10, v11, v00, v11, v01))
-            line_pts.extend((v00, v10, v10, v11, v11, v01, v01, v00))
+        for poly in _FRUSTUM_POLYS:
+            n = len(poly)
+            if n < 3:
+                continue
+            for i in range(1, n - 1):
+                tri_pts.extend((poly[0], poly[i], poly[i + 1]))
+            for i in range(n):
+                line_pts.extend((poly[i], poly[(i + 1) % n]))
         if tri_pts:
             _RAY_BATCH_FILL = batch_for_shader(_RAY_SHADER, "TRIS", {"pos": tri_pts})
         if line_pts:
@@ -79,7 +87,7 @@ def _rebuild_ray_overlay_batches():
         _RAY_BATCH_LINES = None
 
 
-def _draw_ray_walls_overlay():
+def _draw_frustum_overlay():
     if _RAY_SHADER is None or (_RAY_BATCH_FILL is None and _RAY_BATCH_LINES is None):
         return
     try:
@@ -88,11 +96,11 @@ def _draw_ray_walls_overlay():
         gpu.state.depth_mask_set(False)
         _RAY_SHADER.bind()
         if _RAY_BATCH_FILL is not None:
-            _RAY_SHADER.uniform_float("color", (0.10, 0.95, 0.65, 0.16))
+            _RAY_SHADER.uniform_float("color", (0.10, 0.95, 0.65, 0.18))
             _RAY_BATCH_FILL.draw(_RAY_SHADER)
         if _RAY_BATCH_LINES is not None:
             gpu.state.line_width_set(2.0)
-            _RAY_SHADER.uniform_float("color", (0.15, 1.0, 0.72, 0.90))
+            _RAY_SHADER.uniform_float("color", (0.15, 1.0, 0.72, 0.92))
             _RAY_BATCH_LINES.draw(_RAY_SHADER)
         gpu.state.depth_mask_set(True)
         gpu.state.blend_set("NONE")
@@ -100,19 +108,19 @@ def _draw_ray_walls_overlay():
         pass
 
 
-def _ensure_ray_draw_handler():
+def _ensure_frustum_draw_handler():
     global _RAY_DRAW_HANDLE
     if bpy.app.background or _RAY_DRAW_HANDLE is not None:
         return
     try:
         _RAY_DRAW_HANDLE = bpy.types.SpaceView3D.draw_handler_add(
-            _draw_ray_walls_overlay, (), "WINDOW", "POST_VIEW"
+            _draw_frustum_overlay, (), "WINDOW", "POST_VIEW"
         )
     except Exception:
         _RAY_DRAW_HANDLE = None
 
 
-def _remove_ray_draw_handler():
+def _remove_frustum_draw_handler():
     global _RAY_DRAW_HANDLE, _RAY_BATCH_FILL, _RAY_BATCH_LINES
     if _RAY_DRAW_HANDLE is not None:
         try:
@@ -295,6 +303,22 @@ def _ensure_autohints_visgroup(scene):
     return vg
 
 
+def _extract_hint_poly_pts(obj):
+    """Extract world-space vertex loop of the TOOLSHINT face(s) of a brush for 3D overlay."""
+    if obj is None or obj.data is None:
+        return []
+    mw = obj.matrix_world
+    polys = []
+    for p in obj.data.polygons:
+        if p.material_index < len(obj.data.materials):
+            mat = obj.data.materials[p.material_index]
+            if mat is not None and "HINT" in mat.name.upper():
+                pts = [tuple(mw @ obj.data.vertices[vi].co) for vi in p.vertices]
+                if len(pts) >= 3:
+                    polys.append(pts)
+    return polys
+
+
 def _create_hint_skip_box(context, mn, mx, hint_normal: Vector, name: str):
     """Build a canonical Valve 1-face TOOLSHINT + 5-face TOOLSSKIP rectangular brush."""
     from . import vmf_bridge, hammer_parity_ops
@@ -320,44 +344,25 @@ def _create_hint_skip_box(context, mn, mx, hint_normal: Vector, name: str):
     return obj
 
 
-def _create_hint_skip_ray_wall(context, p0, p1, z0: float, z1: float, half_t: float, name: str):
-    """Build a valid 6-face convex HINT/SKIP ray-wall brush strictly along 2D ray p0 -> p1.
-    1 long side face along the ray = TOOLS/TOOLSHINT, all 5 other faces = TOOLS/TOOLSSKIP."""
+def _create_clipped_hint_wedge(context, mn, mx, plane_pt: Vector, plane_normal: Vector, name: str):
+    """Build a solid 5-face convex wedge brush (1 slanted TOOLSHINT face + 4 TOOLSSKIP faces).
+    Clips the AABB `mn..mx` by the plane `(plane_pt, plane_normal)` keeping the side where
+    `plane_normal · (P - plane_pt) <= 0`."""
     from . import vmf_bridge, hammer_parity_ops
-    dx = p1[0] - p0[0]
-    dy = p1[1] - p0[1]
-    length = math.hypot(dx, dy)
-    if length < 64.0 or z1 - z0 < 64.0:
+    if mx[0] - mn[0] < 16.0 or mx[1] - mn[1] < 16.0 or mx[2] - mn[2] < 16.0:
         return None
-    ux, uy = dx / length, dy / length
-    nx, ny = -uy, ux
-
-    # Enclosing AABB + 4 vertical clip planes (exact oriented thin wall from p0 to p1)
-    pad = half_t + 32.0
-    mn_x = min(p0[0], p1[0]) - pad
-    mx_x = max(p0[0], p1[0]) + pad
-    mn_y = min(p0[1], p1[1]) - pad
-    mx_y = max(p0[1], p1[1]) + pad
     solid = sc.BrushSolid.create_box(
-        sc.Vec3(mn_x, mn_y, z0),
-        sc.Vec3(mx_x, mx_y, z1),
+        sc.Vec3(mn[0], mn[1], mn[2]),
+        sc.Vec3(mx[0], mx[1], mx[2]),
         "TOOLS/TOOLSSKIP",
     )
-
-    def _clip(px, py, dist, mat):
-        pl = sc.Plane()
-        pl.normal = sc.Vec3(px, py, 0.0)
-        pl.dist = dist
-        solid.clip_by_plane(pl, mat)
-
-    # +n side = TOOLSHINT (the exact sightline cut plane!), -n, +u (end), -u (start) = TOOLSSKIP
-    _clip(nx, ny, nx * p0[0] + ny * p0[1] + half_t, "TOOLS/TOOLSHINT")
-    _clip(-nx, -ny, -(nx * p0[0] + ny * p0[1]) + half_t, "TOOLS/TOOLSSKIP")
-    _clip(ux, uy, ux * p1[0] + uy * p1[1], "TOOLS/TOOLSSKIP")
-    _clip(-ux, -uy, -(ux * p0[0] + uy * p0[1]), "TOOLS/TOOLSSKIP")
-
+    n = plane_normal.normalized()
+    pl = sc.Plane()
+    pl.normal = sc.Vec3(n.x, n.y, n.z)
+    pl.dist = n.dot(plane_pt)
+    solid.clip_by_plane(pl, "TOOLS/TOOLSHINT")
     solid.build_windings()
-    if not solid.is_valid_convex():
+    if not solid.is_valid_convex() or len(solid.sides) < 4:
         return None
 
     obj = vmf_bridge._build_brush_object(solid, name, context.scene.collection)
@@ -365,13 +370,12 @@ def _create_hint_skip_ray_wall(context, p0, p1, z0: float, z1: float, half_t: fl
     obj["source_auto_hint"] = True
     obj["source_visgroup"] = "AutoHints"
 
-    # Guarantee strictly 1 face (+n) is TOOLSHINT and 5 faces are TOOLSSKIP
-    nvec = Vector((nx, ny, 0.0))
+    # Guarantee strictly ONLY the slanted cut face is TOOLS/TOOLSHINT and all other faces are TOOLS/TOOLSSKIP
     if obj.data is not None:
         best_i = 0
         best_d = -2.0
         for pi, poly in enumerate(obj.data.polygons):
-            d = poly.normal.dot(nvec)
+            d = poly.normal.dot(n)
             if d > best_d:
                 best_d = d
                 best_i = pi
@@ -395,7 +399,7 @@ def _select_best_bsp_split(region, region_walls, min_leaf_size: float):
     if rh >= min_leaf_size * 1.4:
         axes_to_try.append(1)
 
-    best = None  # (score, axis, coord)
+    best = None
     for axis in axes_to_try:
         lo = x0 if axis == 0 else y0
         hi = x1 if axis == 0 else y1
@@ -463,7 +467,6 @@ def _select_best_bsp_split(region, region_walls, min_leaf_size: float):
 def _raycast_2d_walls(ox, oy, dx, dy, max_dist, walls_xy, env_mn, env_mx):
     """Exact 2D slab raycast against structural wall AABBs & skybox bounds; returns hit distance."""
     best_t = max_dist
-    # Clamp against skybox walls
     if dx > 1e-6:
         best_t = min(best_t, (env_mx[0] - 16.0 - ox) / dx)
     elif dx < -1e-6:
@@ -503,16 +506,13 @@ def _raycast_2d_walls(ox, oy, dx, dy, max_dist, walls_xy, env_mn, env_mx):
     return max(0.0, best_t)
 
 
-def _detect_apertures_and_cast_ray_walls(vis_walls, env_mn, env_mx, ground_z, roof_z,
-                                         max_apertures: int = 8, rays_per_aperture: int = 2,
-                                         max_ray_len: float = 896.0):
-    """Find doors/windows/archways (holes in walls facing open space) & cast sightline ray-walls."""
+def _detect_major_apertures(vis_walls, env_mn, env_mx, ground_z, roof_z, max_apertures: int = 8):
+    """Detect major exterior/hallway openings (doors, archways, windows) evenly across the map."""
     walls_xy = [(w["mn"][0], w["mn"][1], w["mx"][0], w["mx"][1]) for w in vis_walls]
-    apertures = []  # (score, center_x, center_y, jamb_a, jamb_b, out_nx, out_ny, z0, z1)
+    apertures = []
 
-    # Group thin structural wall segments by plane coordinate to find coplanar gaps (doors/windows!)
-    x_groups = {}  # plane_x -> list of walls
-    y_groups = {}  # plane_y -> list of walls
+    x_groups = {}
+    y_groups = {}
     for w in vis_walls:
         sx, sy, sz = w["sz"]
         if sz < 80.0:
@@ -524,7 +524,7 @@ def _detect_apertures_and_cast_ray_walls(vis_walls, env_mn, env_mx, ground_z, ro
             py = round(((w["mn"][1] + w["mx"][1]) * 0.5) / 16.0) * 16.0
             y_groups.setdefault(py, []).append(w)
 
-    # Scan X-aligned walls (normal +/-X) for gaps along Y (48..256 HU = door/window/archway)
+    # X-aligned walls (normal +/-X), opening runs along Y
     for px, grp in x_groups.items():
         if len(grp) < 2:
             continue
@@ -534,24 +534,33 @@ def _detect_apertures_and_cast_ray_walls(vis_walls, env_mn, env_mx, ground_z, ro
             gap = w2["mn"][1] - w1["mx"][1]
             if not (48.0 <= gap <= 256.0):
                 continue
-            z0 = max(ground_z, min(w1["mn"][2], w2["mn"][2]))
-            z1 = min(roof_z, max(w1["mx"][2], w2["mx"][2]))
-            if z1 - z0 < 80.0:
-                continue
             cy = (w1["mx"][1] + w2["mn"][1]) * 0.5
-            # Check which side (+X or -X) opens into wider street/room space
-            d_pos = _raycast_2d_walls(px + 24.0, cy, 1.0, 0.0, max_ray_len, walls_xy, env_mn, env_mx)
-            d_neg = _raycast_2d_walls(px - 24.0, cy, -1.0, 0.0, max_ray_len, walls_xy, env_mn, env_mx)
+            d_pos = _raycast_2d_walls(px + 24.0, cy, 1.0, 0.0, 768.0, walls_xy, env_mn, env_mx)
+            d_neg = _raycast_2d_walls(px - 24.0, cy, -1.0, 0.0, 768.0, walls_xy, env_mn, env_mx)
             if max(d_pos, d_neg) < 224.0:
                 continue
-            nx = 1.0 if d_pos >= d_neg else -1.0
-            open_d = max(d_pos, d_neg)
-            jamb_a = (px + nx * 16.0, w1["mx"][1])
-            jamb_b = (px + nx * 16.0, w2["mn"][1])
-            score = gap * open_d * (z1 - z0)
-            apertures.append((score, px + nx * 16.0, cy, jamb_a, jamb_b, nx, 0.0, ground_z, roof_z))
+            out_dir = 1.0 if d_pos >= d_neg else -1.0
+            open_d = min(512.0, max(d_pos, d_neg) - 16.0)
+            wall_plane = _snap16(px + out_dir * (max(w1["sz"][0], w2["sz"][0]) * 0.5))
+            left_wall_len = min(384.0, max(96.0, w1["mx"][1] - w1["mn"][1]))
+            right_wall_len = min(384.0, max(96.0, w2["mx"][1] - w2["mn"][1]))
+            lintel_z = min(roof_z - 96.0, max(ground_z + 96.0, ground_z + 128.0))
+            apertures.append({
+                "score": gap * open_d * (left_wall_len + right_wall_len),
+                "axis": 0,  # wall normal is +/-X, opening spans Y
+                "plane": wall_plane,
+                "out_dir": out_dir,
+                "t0": _snap16(w1["mx"][1]),
+                "t1": _snap16(w2["mn"][1]),
+                "left_len": _snap16(left_wall_len),
+                "right_len": _snap16(right_wall_len),
+                "depth": _snap16(open_d),
+                "cx": wall_plane,
+                "cy": cy,
+                "lintel_z": _snap16(lintel_z),
+            })
 
-    # Scan Y-aligned walls (normal +/-Y) for gaps along X (48..256 HU = door/window/archway)
+    # Y-aligned walls (normal +/-Y), opening runs along X
     for py, grp in y_groups.items():
         if len(grp) < 2:
             continue
@@ -561,29 +570,39 @@ def _detect_apertures_and_cast_ray_walls(vis_walls, env_mn, env_mx, ground_z, ro
             gap = w2["mn"][0] - w1["mx"][0]
             if not (48.0 <= gap <= 256.0):
                 continue
-            z0 = max(ground_z, min(w1["mn"][2], w2["mn"][2]))
-            z1 = min(roof_z, max(w1["mx"][2], w2["mx"][2]))
-            if z1 - z0 < 80.0:
-                continue
             cx = (w1["mx"][0] + w2["mn"][0]) * 0.5
-            d_pos = _raycast_2d_walls(cx, py + 24.0, 0.0, 1.0, max_ray_len, walls_xy, env_mn, env_mx)
-            d_neg = _raycast_2d_walls(cx, py - 24.0, 0.0, -1.0, max_ray_len, walls_xy, env_mn, env_mx)
+            d_pos = _raycast_2d_walls(cx, py + 24.0, 0.0, 1.0, 768.0, walls_xy, env_mn, env_mx)
+            d_neg = _raycast_2d_walls(cx, py - 24.0, 0.0, -1.0, 768.0, walls_xy, env_mn, env_mx)
             if max(d_pos, d_neg) < 224.0:
                 continue
-            ny = 1.0 if d_pos >= d_neg else -1.0
-            open_d = max(d_pos, d_neg)
-            jamb_a = (w1["mx"][0], py + ny * 16.0)
-            jamb_b = (w2["mn"][0], py + ny * 16.0)
-            score = gap * open_d * (z1 - z0)
-            apertures.append((score, cx, py + ny * 16.0, jamb_a, jamb_b, 0.0, ny, ground_z, roof_z))
+            out_dir = 1.0 if d_pos >= d_neg else -1.0
+            open_d = min(512.0, max(d_pos, d_neg) - 16.0)
+            wall_plane = _snap16(py + out_dir * (max(w1["sz"][1], w2["sz"][1]) * 0.5))
+            left_wall_len = min(384.0, max(96.0, w1["mx"][0] - w1["mn"][0]))
+            right_wall_len = min(384.0, max(96.0, w2["mx"][0] - w2["mn"][0]))
+            lintel_z = min(roof_z - 96.0, max(ground_z + 96.0, ground_z + 128.0))
+            apertures.append({
+                "score": gap * open_d * (left_wall_len + right_wall_len),
+                "axis": 1,  # wall normal is +/-Y, opening spans X
+                "plane": wall_plane,
+                "out_dir": out_dir,
+                "t0": _snap16(w1["mx"][0]),
+                "t1": _snap16(w2["mn"][0]),
+                "left_len": _snap16(left_wall_len),
+                "right_len": _snap16(right_wall_len),
+                "depth": _snap16(open_d),
+                "cx": cx,
+                "cy": wall_plane,
+                "lintel_z": _snap16(lintel_z),
+            })
 
-    # Select top well-spaced apertures evenly across map sectors
+    # Even map-wide sector round-robin selection
     map_w = max(1.0, env_mx[0] - env_mn[0])
     map_h = max(1.0, env_mx[1] - env_mn[1])
     buckets = {}
-    for ap in sorted(apertures, key=lambda item: item[0], reverse=True):
-        sx = min(3, max(0, int((ap[1] - env_mn[0]) / map_w * 4)))
-        sy = min(2, max(0, int((ap[2] - env_mn[1]) / map_h * 3)))
+    for ap in sorted(apertures, key=lambda a: a["score"], reverse=True):
+        sx = min(3, max(0, int((ap["cx"] - env_mn[0]) / map_w * 4)))
+        sy = min(2, max(0, int((ap["cy"] - env_mn[1]) / map_h * 3)))
         buckets.setdefault((sx, sy), []).append(ap)
 
     ordered = []
@@ -597,69 +616,178 @@ def _detect_apertures_and_cast_ray_walls(vis_walls, env_mn, env_mx, ground_z, ro
         if not progressed:
             break
 
-    chosen_aps = []
+    chosen = []
     for ap in ordered:
-        if len(chosen_aps) >= max_apertures:
+        if len(chosen) >= max_apertures:
             break
-        if any(math.hypot(ap[1] - ex[1], ap[2] - ex[2]) < 512.0 for ex in chosen_aps):
+        if any(math.hypot(ap["cx"] - ex["cx"], ap["cy"] - ex["cy"]) < 576.0 for ex in chosen):
             continue
-        chosen_aps.append(ap)
-
-    # From each chosen opening, cast 2 (left/right frustum) or 3 (+center) sightline ray-walls!
-    ray_walls = []  # (origin_xy, p0, p1, z0, z1)
-    angles_deg = (-38.0, 38.0) if rays_per_aperture <= 2 else (-42.0, 0.0, 42.0)
-
-    for _sc, cx, cy, jamb_a, jamb_b, out_nx, out_ny, z0, z1 in chosen_aps:
-        base_ang = math.atan2(out_ny, out_nx)
-        for deg in angles_deg:
-            ang = base_ang + math.radians(deg)
-            rx, ry = math.cos(ang), math.sin(ang)
-            # Start ray from the corresponding jamb (left/right edge of the opening) or center
-            if deg < -1.0:
-                start = jamb_a
-            elif deg > 1.0:
-                start = jamb_b
-            else:
-                start = (cx, cy)
-            hit_d = _raycast_2d_walls(start[0], start[1], rx, ry, max_ray_len, walls_xy, env_mn, env_mx)
-            if hit_d < 160.0:
-                continue
-            p0 = (_snap16(start[0]), _snap16(start[1]))
-            p1 = (_snap16(start[0] + rx * hit_d), _snap16(start[1] + ry * hit_d))
-            # Clamp strictly inside main skybox
-            p0 = (max(env_mn[0], min(env_mx[0], p0[0])), max(env_mn[1], min(env_mx[1], p0[1])))
-            p1 = (max(env_mn[0], min(env_mx[0], p1[0])), max(env_mn[1], min(env_mx[1], p1[1])))
-            if math.hypot(p1[0] - p0[0], p1[1] - p0[1]) >= 160.0:
-                ray_walls.append(((cx, cy), p0, p1, z0, z1))
-
-    return len(chosen_aps), ray_walls
+        chosen.append(ap)
+    return chosen
 
 
-def generate_smart_auto_hints(context, max_hints: int = 32, min_leaf_size: float = 1024.0,
-                              do_roofline: bool = True, do_aperture_rays: bool = True,
-                              max_apertures: int = 8, rays_per_aperture: int = 2,
-                              show_ray_preview: bool = True, clear_previous: bool = True, **_kwargs) -> dict:
-    """Modified vbsp BSP-tree + Aperture Ray-Wall HINT/SKIP optimizer."""
-    global _RAY_WALLS_DATA
+def _build_composite_aperture_frustum(context, ap, ap_idx, env_mn, env_mx, ground_z, roof_z,
+                                      include_overhead: bool = True):
+    """Build a 3-to-4 brush COMPOSITE 3D visibility funnel flush against an opening:
+      1. Left Side Angled Wedge Prism (flush against left wall, diagonal HINT fanning from left jamb)
+      2. Right Side Angled Wedge Prism (flush against right wall, diagonal HINT fanning from right jamb)
+      3. Overhead Angled Pitch Wedge (above top lintel, slanted HINT rising from lintel to roof_z)
+      4. Threshold Seal Block (flush across the opening plane)
+    Returns list of created bpy.types.Object brushes."""
+    created = []
+    axis = ap["axis"]
+    p = ap["plane"]
+    od = ap["out_dir"]
+    t0, t1 = ap["t0"], ap["t1"]
+    d = ap["depth"]
+    lw = min(ap["left_len"], _snap16(d * 0.85))
+    rw = min(ap["right_len"], _snap16(d * 0.85))
+    lz = ap["lintel_z"]
+
+    if d < 128.0 or lw < 64.0 or rw < 64.0:
+        return created
+
+    def _clamp_box(mn, mx):
+        c_mn = (max(env_mn[0], mn[0]), max(env_mn[1], mn[1]), max(ground_z, mn[2]))
+        c_mx = (min(env_mx[0], mx[0]), min(env_mx[1], mx[1]), min(roof_z, mx[2]))
+        if c_mx[0] - c_mn[0] < 16.0 or c_mx[1] - c_mn[1] < 16.0 or c_mx[2] - c_mn[2] < 16.0:
+            return None
+        return c_mn, c_mx
+
+    if axis == 0:
+        # Wall normal is (+/-1, 0, 0), opening spans Y[t0..t1]
+        x_lo = min(p, p + od * d)
+        x_hi = max(p, p + od * d)
+
+        # 1. Left Side Wedge Prism: X[x_lo..x_hi], Y[t0 - lw .. t0], Z[ground_z..roof_z]
+        # Slanted HINT face goes from left jamb (p, t0) to outer corner (p + od*d, t0 - lw).
+        # Keep the SOLID wedge flush against the left wall (side toward (p, t0 - lw)):
+        # Normal pointing INTO the opening (away from wall) is (od * lw, +d, 0) -> clip keeps <= 0 (wall side!).
+        bb = _clamp_box((x_lo, t0 - lw, ground_z), (x_hi, t0, roof_z))
+        if bb is not None:
+            w_l = _create_clipped_hint_wedge(
+                context, bb[0], bb[1],
+                Vector((p, t0, ground_z)),
+                Vector((od * lw, d, 0.0)),
+                f"autohint_frustum_{ap_idx}_left",
+            )
+            if w_l is not None:
+                created.append(w_l)
+
+        # 2. Right Side Wedge Prism: X[x_lo..x_hi], Y[t1 .. t1 + rw], Z[ground_z..roof_z]
+        # Slanted HINT face goes from right jamb (p, t1) to outer corner (p + od*d, t1 + rw).
+        # Normal pointing INTO the opening is (od * rw, -d, 0) -> clip keeps <= 0 (right wall side!).
+        bb = _clamp_box((x_lo, t1, ground_z), (x_hi, t1 + rw, roof_z))
+        if bb is not None:
+            w_r = _create_clipped_hint_wedge(
+                context, bb[0], bb[1],
+                Vector((p, t1, ground_z)),
+                Vector((od * rw, -d, 0.0)),
+                f"autohint_frustum_{ap_idx}_right",
+            )
+            if w_r is not None:
+                created.append(w_r)
+
+        # 3. Overhead Pitch Wedge: X[x_lo..x_hi], Y[t0..t1], Z[lz..roof_z]
+        # Slanted HINT face rises from lintel (p, *, lz) to (p + od*d, *, roof_z).
+        # Keep the upper wedge flush against the wall & roof_z -> normal pointing DOWN-OUTWARD is (od*(roof_z-lz), 0, -d).
+        if include_overhead and roof_z - lz >= 64.0:
+            bb = _clamp_box((x_lo, t0, lz), (x_hi, t1, roof_z))
+            if bb is not None:
+                w_top = _create_clipped_hint_wedge(
+                    context, bb[0], bb[1],
+                    Vector((p, t0, lz)),
+                    Vector((od * (roof_z - lz), 0.0, -d)),
+                    f"autohint_frustum_{ap_idx}_overhead",
+                )
+                if w_top is not None:
+                    created.append(w_top)
+
+        # 4. Threshold Seal Block flush at the opening plane
+        bb = _clamp_box((p - 8.0, t0, ground_z), (p + 8.0, t1, lz))
+        if bb is not None:
+            created.append(_create_hint_skip_box(
+                context, bb[0], bb[1], Vector((od, 0.0, 0.0)),
+                f"autohint_frustum_{ap_idx}_seal",
+            ))
+
+    else:
+        # Wall normal is (0, +/-1, 0), opening spans X[t0..t1]
+        y_lo = min(p, p + od * d)
+        y_hi = max(p, p + od * d)
+
+        # 1. Left Side Wedge Prism: X[t0 - lw .. t0], Y[y_lo..y_hi], Z[ground_z..roof_z]
+        bb = _clamp_box((t0 - lw, y_lo, ground_z), (t0, y_hi, roof_z))
+        if bb is not None:
+            w_l = _create_clipped_hint_wedge(
+                context, bb[0], bb[1],
+                Vector((t0, p, ground_z)),
+                Vector((d, od * lw, 0.0)),
+                f"autohint_frustum_{ap_idx}_left",
+            )
+            if w_l is not None:
+                created.append(w_l)
+
+        # 2. Right Side Wedge Prism: X[t1 .. t1 + rw], Y[y_lo..y_hi], Z[ground_z..roof_z]
+        bb = _clamp_box((t1, y_lo, ground_z), (t1 + rw, y_hi, roof_z))
+        if bb is not None:
+            w_r = _create_clipped_hint_wedge(
+                context, bb[0], bb[1],
+                Vector((t1, p, ground_z)),
+                Vector((-d, od * rw, 0.0)),
+                f"autohint_frustum_{ap_idx}_right",
+            )
+            if w_r is not None:
+                created.append(w_r)
+
+        # 3. Overhead Pitch Wedge: X[t0..t1], Y[y_lo..y_hi], Z[lz..roof_z]
+        if include_overhead and roof_z - lz >= 64.0:
+            bb = _clamp_box((t0, y_lo, lz), (t1, y_hi, roof_z))
+            if bb is not None:
+                w_top = _create_clipped_hint_wedge(
+                    context, bb[0], bb[1],
+                    Vector((t0, p, lz)),
+                    Vector((0.0, od * (roof_z - lz), -d)),
+                    f"autohint_frustum_{ap_idx}_overhead",
+                )
+                if w_top is not None:
+                    created.append(w_top)
+
+        # 4. Threshold Seal Block flush at the opening plane
+        bb = _clamp_box((t0, p - 8.0, ground_z), (t1, p + 8.0, lz))
+        if bb is not None:
+            created.append(_create_hint_skip_box(
+                context, bb[0], bb[1], Vector((0.0, od, 0.0)),
+                f"autohint_frustum_{ap_idx}_seal",
+            ))
+
+    return created
+
+
+def generate_smart_auto_hints(context, max_hints: int = 24, min_leaf_size: float = 1024.0,
+                              do_roofline: bool = True, do_composite_frustums: bool = True,
+                              max_apertures: int = 8, include_overhead: bool = True,
+                              show_frustum_preview: bool = True, clear_previous: bool = True, **_kwargs) -> dict:
+    """Modified vbsp BSP-tree + 3D Composite Aperture Frustum HINT/SKIP optimizer."""
+    global _FRUSTUM_POLYS
     if sc is None:
-        return {"total": 0, "roofline": 0, "bsp_splits": 0, "apertures": 0, "ray_walls": 0}
+        return {"total": 0, "roofline": 0, "bsp_splits": 0, "apertures": 0, "frustum_blocks": 0}
 
     scene = context.scene
     if clear_previous:
         for obj in list(scene.objects):
             if obj.get("source_auto_hint", False):
                 bpy.data.objects.remove(obj, do_unlink=True)
-        _RAY_WALLS_DATA = []
-        _rebuild_ray_overlay_batches()
+        _FRUSTUM_POLYS = []
+        _rebuild_frustum_overlay_batches()
         context.view_layer.update()
 
     all_walls, sky_boxes = _collect_world_solids_and_sky(scene)
     env = _find_main_skybox_envelope(all_walls, sky_boxes)
     if not all_walls or env is None:
-        return {"total": 0, "roofline": 0, "bsp_splits": 0, "apertures": 0, "ray_walls": 0}
+        return {"total": 0, "roofline": 0, "bsp_splits": 0, "apertures": 0, "frustum_blocks": 0}
 
     env_mn, env_mx = env
-
     walls = [
         w for w in all_walls
         if (w["mx"][0] > env_mn[0] and w["mn"][0] < env_mx[0] and
@@ -667,7 +795,7 @@ def generate_smart_auto_hints(context, max_hints: int = 32, min_leaf_size: float
             w["mx"][2] > env_mn[2] - 1024.0 and w["mn"][2] < env_mx[2] + 64.0)
     ]
     if not walls:
-        return {"total": 0, "roofline": 0, "bsp_splits": 0, "apertures": 0, "ray_walls": 0}
+        return {"total": 0, "roofline": 0, "bsp_splits": 0, "apertures": 0, "frustum_blocks": 0}
 
     ground_z, roof_z = _detect_ground_and_roof_z(walls, env_mn, env_mx)
     vis_walls = [
@@ -675,7 +803,7 @@ def generate_smart_auto_hints(context, max_hints: int = 32, min_leaf_size: float
         if w["sz"][2] >= 128.0 and w["mx"][2] >= ground_z + 128.0 and w["mn"][2] <= roof_z - 48.0
     ]
 
-    counts = {"total": 0, "roofline": 0, "bsp_splits": 0, "apertures": 0, "ray_walls": 0}
+    counts = {"total": 0, "roofline": 0, "bsp_splits": 0, "apertures": 0, "frustum_blocks": 0}
     _ensure_autohints_visgroup(scene)
 
     # 1. Level-0 Horizontal BSP Split: Roofline Hint Block
@@ -704,7 +832,6 @@ def generate_smart_auto_hints(context, max_hints: int = 32, min_leaf_size: float
             w for w in vis_walls
             if w["mx"][0] > x0 and w["mn"][0] < x1 and w["mx"][1] > y0 and w["mn"][1] < y1
         ]
-
         split = _select_best_bsp_split(region, reg_walls, min_leaf_size)
         if split is None:
             continue
@@ -737,28 +864,26 @@ def generate_smart_auto_hints(context, max_hints: int = 32, min_leaf_size: float
                 heapq.heappush(heap, (-(cw * ch), tie, child))
                 tie += 1
 
-    # 3. Additional Aperture Ray-Wall Optimization (Doors / Windows / Archways Sightline Fans)
-    if do_aperture_rays and max_apertures > 0:
-        n_aps, ray_walls = _detect_apertures_and_cast_ray_walls(
-            vis_walls, env_mn, env_mx, ground_z, roof_z,
-            max_apertures=max_apertures,
-            rays_per_aperture=rays_per_aperture,
+    # 3. 3D Composite Aperture Frustum Blocks around major doors/windows/archways
+    if do_composite_frustums and max_apertures > 0:
+        chosen_aps = _detect_major_apertures(
+            vis_walls, env_mn, env_mx, ground_z, roof_z, max_apertures=max_apertures
         )
-        counts["apertures"] = n_aps
-        built_rays = []
-        for idx, (orig, p0, p1, z0, z1) in enumerate(ray_walls):
-            obj = _create_hint_skip_ray_wall(
-                context, p0, p1, z0, z1, 8.0,
-                f"autohint_raywall_{idx + 1}",
+        counts["apertures"] = len(chosen_aps)
+        overlay_polys = []
+        for idx, ap in enumerate(chosen_aps):
+            objs = _build_composite_aperture_frustum(
+                context, ap, idx + 1, env_mn, env_mx, ground_z, roof_z,
+                include_overhead=include_overhead,
             )
-            if obj is not None:
-                counts["ray_walls"] += 1
+            for o in objs:
+                counts["frustum_blocks"] += 1
                 counts["total"] += 1
-                built_rays.append((orig, p0, p1, z0, z1))
-        if show_ray_preview and built_rays:
-            _RAY_WALLS_DATA = built_rays
-            _ensure_ray_draw_handler()
-            _rebuild_ray_overlay_batches()
+                overlay_polys.extend(_extract_hint_poly_pts(o))
+        if show_frustum_preview and overlay_polys:
+            _FRUSTUM_POLYS = overlay_polys
+            _ensure_frustum_draw_handler()
+            _rebuild_frustum_overlay_batches()
 
     from ..viewport import gpu_2d_renderer, gpu_3d_renderer
     gpu_2d_renderer.invalidate_2d_wire_cache()
@@ -771,37 +896,38 @@ def generate_smart_auto_hints(context, max_hints: int = 32, min_leaf_size: float
 
 
 class HAMMERPP_OT_smart_auto_hint(bpy.types.Operator):
-    """Modified Original vbsp BSP-Tree + Aperture Ray-Wall Smart Auto-Hint Optimizer."""
+    """Modified vbsp BSP + 3D Composite Aperture Frustum Auto-Hint Optimizer."""
     bl_idname = "hammerpp.smart_auto_hint"
-    bl_label = "Smart Auto-Hint Optimizer (vbsp BSP + Ray-Walls)"
-    bl_description = "Partition the map via modified vbsp SelectSplitSide BSP + cast sightline ray-wall HINT/SKIP brushes from doors/windows"
+    bl_label = "Smart Auto-Hint Optimizer (BSP + Composite Frustums)"
+    bl_description = "Partition the entire map with modified vbsp BSP + build 3D composite angled HINT/SKIP prism funnels around doors & windows"
     bl_options = {"UNDO"}
 
     max_hints: bpy.props.IntProperty(name="BSP Splits Budget", default=24, min=2, max=96)
     min_leaf_size: bpy.props.FloatProperty(name="Min Visleaf Sector (HU)", default=1024.0, min=384.0, max=4096.0)
     do_roofline: bpy.props.BoolProperty(name="Roofline Horizontal Hint Block (Cut Skybox)", default=True)
-    do_aperture_rays: bpy.props.BoolProperty(name="Aperture Ray-Wall Hints (Doors / Windows Fans)", default=True)
-    max_apertures: bpy.props.IntProperty(name="Max Openings (Doors/Windows)", default=8, min=1, max=32)
-    rays_per_aperture: bpy.props.IntProperty(name="Ray-Walls per Opening", default=2, min=2, max=3)
-    show_ray_preview: bpy.props.BoolProperty(name="Show 3D Ray-Wall Overlay", default=True)
+    do_composite_frustums: bpy.props.BoolProperty(name="3D Composite Frustum Blocks (Doors / Windows)", default=True)
+    max_apertures: bpy.props.IntProperty(name="Max Openings (Doors/Windows)", default=8, min=1, max=24)
+    include_overhead: bpy.props.BoolProperty(name="Include Overhead Slanted Roof-Cut Wedge", default=True)
+    show_frustum_preview: bpy.props.BoolProperty(name="Show 3D Frustum Cut Overlay", default=True)
     clear_previous: bpy.props.BoolProperty(name="Replace Previous Auto-Hints", default=True)
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=440)
+        return context.window_manager.invoke_props_dialog(self, width=450)
 
     def draw(self, context):
         layout = self.layout
-        layout.label(text="Modified vbsp BSP + Aperture Ray-Wall Optimizer:", icon="MOD_SOLIDIFY")
+        layout.label(text="Modified vbsp BSP + 3D Composite Frustums:", icon="MOD_SOLIDIFY")
         layout.prop(self, "do_roofline")
         layout.prop(self, "max_hints")
         layout.prop(self, "min_leaf_size")
         layout.separator()
-        layout.prop(self, "do_aperture_rays")
-        if self.do_aperture_rays:
+        layout.prop(self, "do_composite_frustums")
+        if self.do_composite_frustums:
             sub = layout.box()
             sub.prop(self, "max_apertures")
-            sub.prop(self, "rays_per_aperture")
-            sub.prop(self, "show_ray_preview")
+            sub.prop(self, "include_overhead")
+            sub.prop(self, "show_frustum_preview")
+            sub.label(text="Builds 4 solid wedges per opening: Left + Right + Overhead + Seal", icon="INFO")
         layout.separator()
         layout.prop(self, "clear_previous")
 
@@ -811,10 +937,10 @@ class HAMMERPP_OT_smart_auto_hint(bpy.types.Operator):
             max_hints=self.max_hints,
             min_leaf_size=self.min_leaf_size,
             do_roofline=self.do_roofline,
-            do_aperture_rays=self.do_aperture_rays,
+            do_composite_frustums=self.do_composite_frustums,
             max_apertures=self.max_apertures,
-            rays_per_aperture=self.rays_per_aperture,
-            show_ray_preview=self.show_ray_preview,
+            include_overhead=self.include_overhead,
+            show_frustum_preview=self.show_frustum_preview,
             clear_previous=self.clear_previous,
         )
         if res["total"] == 0:
@@ -824,27 +950,27 @@ class HAMMERPP_OT_smart_auto_hint(bpy.types.Operator):
             {"INFO"},
             f"Placed {res['total']} HINT/SKIP blocks "
             f"(roofline={res['roofline']}, BSP cuts={res['bsp_splits']}, "
-            f"openings={res['apertures']} -> {res['ray_walls']} ray-walls) in 'AutoHints'.",
+            f"{res['apertures']} composite 3D funnels = {res['frustum_blocks']} prisms) in 'AutoHints'.",
         )
         return {"FINISHED"}
 
 
 class HAMMERPP_OT_clear_auto_hints(bpy.types.Operator):
-    """Remove all generated Smart Auto-Hint brushes & 3D Ray-Wall overlay."""
+    """Remove all generated Smart Auto-Hint brushes & 3D Frustum overlay."""
     bl_idname = "hammerpp.clear_auto_hints"
     bl_label = "Clear Auto-Hints"
-    bl_description = "Delete all generated Smart Auto-Hint (HINT/SKIP) brushes and clear Ray-Wall overlay"
+    bl_description = "Delete all generated Smart Auto-Hint (HINT/SKIP) brushes and clear 3D Frustum overlay"
     bl_options = {"UNDO"}
 
     def execute(self, context):
-        global _RAY_WALLS_DATA
+        global _FRUSTUM_POLYS
         n = 0
         for obj in list(context.scene.objects):
             if obj.get("source_auto_hint", False):
                 bpy.data.objects.remove(obj, do_unlink=True)
                 n += 1
-        _RAY_WALLS_DATA = []
-        _rebuild_ray_overlay_batches()
+        _FRUSTUM_POLYS = []
+        _rebuild_frustum_overlay_batches()
         context.view_layer.update()
         from ..viewport import gpu_2d_renderer, gpu_3d_renderer
         gpu_2d_renderer.invalidate_2d_wire_cache()
@@ -865,6 +991,6 @@ def register():
 
 
 def unregister():
-    _remove_ray_draw_handler()
+    _remove_frustum_draw_handler()
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
