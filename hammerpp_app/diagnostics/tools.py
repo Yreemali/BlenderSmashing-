@@ -91,17 +91,32 @@ class HAMMERPP_OT_show_compile_log(bpy.types.Operator):
 class HAMMERPP_OT_run_map(bpy.types.Operator):
     bl_idname = "hammerpp.run_map"
     bl_label = "Run Map (F9)"
-    bl_description = "Compile map with vbsp, vvis, and vrad (F9)"
+    bl_description = "Compile map with vbsp, vvis, and vrad (Normal & Expert Mode presets, F9)"
 
+    preset: bpy.props.EnumProperty(
+        name="Compile Preset",
+        items=[
+            ("DEFAULT", "Default (Normal)", "Standard VBSP + VVIS + VRAD"),
+            ("FAST", "Fast (Quick Test)", "Fast VVIS (-fast) + Fast VRAD (-fast)"),
+            ("FINAL_HDR", "Final HDR (Expert)", "Full compile with -both -final -staticproplighting -textureshadows"),
+            ("ONLY_ENTS", "Entities Only", "Re-embed updated entities without rebuilding BSP/VIS/RAD"),
+        ],
+        default="DEFAULT",
+    )
     run_vbsp: bpy.props.BoolProperty(name="Run VBSP", default=True)
     run_vvis: bpy.props.BoolProperty(name="Run VVIS", default=True)
     run_vrad: bpy.props.BoolProperty(name="Run VRAD", default=True)
+    extra_args: bpy.props.StringProperty(
+        name="Extra Expert Args",
+        default="",
+        description="Optional extra flags passed to compilers (e.g. -final -staticproplighting)",
+    )
     auto_pack: bpy.props.BoolProperty(name="Auto-Pack Custom Assets into BSP (LUMP 40)", default=True)
     run_game: bpy.props.BoolProperty(name="Launch Map in Garry's Mod after compile", default=False)
     show_log_when_done: bpy.props.BoolProperty(name="Show Compile Log Window", default=True)
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=360)
+        return context.window_manager.invoke_props_dialog(self, width=420)
 
     def execute(self, context):
         st = context.scene.hammerpp
@@ -112,13 +127,22 @@ class HAMMERPP_OT_run_map(bpy.types.Operator):
             vmf_bridge.export_scene_to_vmf(context, vmf_path)
 
         exe_ext = ".exe" if os.name == "nt" else ""
+        extra = [a for a in self.extra_args.split() if a]
         steps = []
-        if self.run_vbsp:
-            steps.append(("vbsp", [os.path.join(_COMPILER_DIR, f"vbsp{exe_ext}"), vmf_path]))
-        if self.run_vvis:
-            steps.append(("vvis", [os.path.join(_COMPILER_DIR, f"vvis{exe_ext}"), vmf_path]))
-        if self.run_vrad:
-            steps.append(("vrad", [os.path.join(_COMPILER_DIR, f"vrad{exe_ext}"), vmf_path]))
+        if self.preset == "ONLY_ENTS":
+            steps.append(("vbsp", [os.path.join(_COMPILER_DIR, f"vbsp{exe_ext}"), "-onlyents", *extra, vmf_path]))
+        else:
+            if self.run_vbsp:
+                steps.append(("vbsp", [os.path.join(_COMPILER_DIR, f"vbsp{exe_ext}"), *extra, vmf_path]))
+            if self.run_vvis:
+                vis_flags = ["-fast"] if self.preset == "FAST" else []
+                steps.append(("vvis", [os.path.join(_COMPILER_DIR, f"vvis{exe_ext}"), *vis_flags, *extra, vmf_path]))
+            if self.run_vrad:
+                rad_flags = (
+                    ["-fast"] if self.preset == "FAST"
+                    else (["-both", "-final", "-staticproplighting", "-textureshadows"] if self.preset == "FINAL_HDR" else [])
+                )
+                steps.append(("vrad", [os.path.join(_COMPILER_DIR, f"vrad{exe_ext}"), *rad_flags, *extra, vmf_path]))
 
         if bpy.app.background:
             logs = []

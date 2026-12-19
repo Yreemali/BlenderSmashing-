@@ -1287,12 +1287,13 @@ def _draw_hammerpp_3d_viewport():
                 ab.draw(sel_sh)
             gpu.state.depth_test_set("LESS_EQUAL")
 
-    # Gap & Void-Hole Finder Overlay (pre-baked VRAM batches — 0 per-frame allocations!)
-    from ..tools import gap_finder as _gf, instances_and_extras as _ie
+    # Gap & Void-Hole Finder Overlay + Multi-Cordon + Portal File (.prt) + Picked Face Highlight
+    from ..tools import gap_finder as _gf, instances_and_extras as _ie, hammer_parity_ops as _hpo
     if _gf.get_gaps():
         _gf.draw_gaps_overlay(_get_shader_sel(), is_3d=True, xray=bool(getattr(st, "gap_xray", True)))
     if getattr(st, "cordon_enabled", False):
         _ie.draw_multi_cordon_overlay(scene, _get_shader_sel())
+    _hpo.draw_parity_3d_overlays(_get_shader_sel())
 
     # Interactive 3D Transform Gizmo (when show_3d_gizmo is ON and objects are selected)
     if getattr(st, "show_3d_gizmo", False) and sel_objs:

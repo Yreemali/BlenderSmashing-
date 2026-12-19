@@ -12,7 +12,7 @@ if os.path.isdir(_SOURCE_CORE_BUILD) and _SOURCE_CORE_BUILD not in sys.path:
 
 from . import state, theme, layout, ui, keymap, i18n_ru
 from .viewport import grid2d, gpu_2d_renderer, gpu_3d_renderer, loading_overlay
-from .tools import editing_tools, face_edit_and_clip, interactive_tools, hammer_controls, toolbar_ops, sdk2013_ops, priority_b_ops, final_polish_ops, lighting_preview, nextgen_browsers, nextgen_brushes, gap_finder, quick_fix, geometry_plus, browsers_plus, instances_and_extras
+from .tools import editing_tools, face_edit_and_clip, interactive_tools, hammer_controls, toolbar_ops, sdk2013_ops, priority_b_ops, final_polish_ops, lighting_preview, nextgen_browsers, nextgen_brushes, gap_finder, quick_fix, geometry_plus, browsers_plus, instances_and_extras, hammer_parity_ops
 from .diagnostics import tools as diag_tools
 
 try:
@@ -123,6 +123,7 @@ def register():
     geometry_plus.register()
     browsers_plus.register()
     instances_and_extras.register()
+    hammer_parity_ops.register()
     diag_tools.register()
     ui.register()
     i18n_ru.apply_language(i18n_ru.get_saved_language())
@@ -142,6 +143,7 @@ def register():
 
 def _atexit_cleanup():
     try:
+        hammer_parity_ops.clear_parity_gpu_caches()
         gap_finder.clear_gaps()
         grid2d.clear_all_gpu_caches()
         gpu_2d_renderer.clear_all_gpu_caches()
@@ -162,6 +164,7 @@ def unregister():
     gpu_2d_renderer.unregister()
     ui.unregister()
     diag_tools.unregister()
+    hammer_parity_ops.unregister()
     instances_and_extras.unregister()
     browsers_plus.unregister()
     geometry_plus.unregister()

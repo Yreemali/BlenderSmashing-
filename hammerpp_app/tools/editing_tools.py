@@ -185,13 +185,17 @@ class HAMMERPP_OT_object_properties(bpy.types.Operator):
         return context.window_manager.invoke_props_dialog(self, width=480)
 
     def draw(self, context):
+        from .. import fgd_parser
         layout = self.layout
         row = layout.row(align=True)
         row.prop(self, "tab", expand=True)
         obj = context.active_object
+        finfo = fgd_parser.get_class_info(self.classname)
 
         if self.tab == "CLASS":
             layout.prop(self, "classname")
+            if finfo.get("desc"):
+                layout.label(text=finfo["desc"][:92], icon="INFO")
             layout.prop(self, "targetname")
             layout.prop(self, "angles")
             if self.model or self.classname.startswith("prop_"):
@@ -207,10 +211,12 @@ class HAMMERPP_OT_object_properties(bpy.types.Operator):
             layout.prop(self, "spawnflags")
             box = layout.box()
             col = box.column(align=True)
-            col.label(text="Spawnflags (with Hammer++ Bit Numbers):")
+            col.label(text="Spawnflags (FGD + Hammer++ Bit Numbers):")
+            f_map = finfo.get("flags", {})
             for b in range(12):
                 bit_val = 1 << b
-                col.prop(self, "flag_bits", index=b, text=f"[{bit_val}]  Flag Bit {b}")
+                lbl = f_map.get(bit_val, f"Flag Bit {b}")
+                col.prop(self, "flag_bits", index=b, text=f"[{bit_val}]  {lbl}")
         elif self.tab == "OUTPUTS":
             box = layout.box()
             col = box.column(align=True)
@@ -220,6 +226,8 @@ class HAMMERPP_OT_object_properties(bpy.types.Operator):
                     col.label(text=f"{ev}  ->  {val}")
             else:
                 col.label(text="(No outputs defined)")
+            if finfo.get("outputs"):
+                layout.label(text="FGD Outputs: " + ", ".join(finfo["outputs"][:8]), icon="LINKED")
             layout.separator()
             layout.prop(self, "add_output_enable")
             if self.add_output_enable:

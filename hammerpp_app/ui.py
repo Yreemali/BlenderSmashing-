@@ -13,6 +13,7 @@ class HAMMERPP_MT_file(bpy.types.Menu):
         layout.operator("hammerpp.open_vmf", text="Open... (.vmf)")
         layout.operator("hammerpp.save_vmf", text="Save")
         layout.operator("hammerpp.save_vmf_as", text="Save As...")
+        layout.operator("hammerpp.recover_autosave", text="Recover Autosave (.vmf)...", icon="FILE_BACKUP")
         layout.separator()
         layout.operator("hammerpp.run_map", text="Run Map... (F9)")
         layout.separator()
@@ -59,6 +60,9 @@ class HAMMERPP_MT_map(bpy.types.Menu):
         layout.operator("hammerpp.smart_leak_finder", text="Auto-Seal / Smart Leak Finder...", icon="ZOOM_IN")
         layout.operator("hammerpp.gap_finder_dialog", text="Find Gaps & Holes...", icon="MOD_EXPLODE")
         layout.operator("hammerpp.unload_pointfile", text="Unload Pointfile")
+        layout.separator()
+        layout.operator("hammerpp.load_portalfile", text="Load Portal File (.prt)", icon="MESH_GRID")
+        layout.operator("hammerpp.unload_portalfile", text="Unload Portal File")
         layout.separator()
         layout.operator("hammerpp.map_properties", text="Map Properties (worldspawn)")
 
@@ -114,6 +118,17 @@ class HAMMERPP_MT_tools(bpy.types.Menu):
         layout.operator("hammerpp.disp_noise", text="Displacement Noise...")
         layout.operator("hammerpp.disp_sculpt_3d", text="3D Displacement Sculpt Brush", icon="SCULPTMODE_HLT")
         layout.operator("hammerpp.disp_paint_alpha_3d", text="3D Displacement Alpha Paint (4-Way)", icon="BRUSH_DATA")
+        layout.operator("hammerpp.disp_sew", text="Displacement: Sew Edges", icon="AUTOMERGE_ON")
+        layout.operator("hammerpp.disp_subdivide", text="Displacement: Subdivide (Smooth)", icon="MOD_SUBSURF")
+        layout.operator("hammerpp.disp_invert_alpha", text="Displacement: Invert Alpha", icon="IMAGE_ALPHA")
+        layout.operator("hammerpp.disp_destroy", text="Displacement: Destroy", icon="TRASH")
+        layout.separator()
+        layout.operator("hammerpp.face_pick_paint_3d", text="3D Single-Face Paint Mode", icon="BRUSH_DATA")
+        op_fl = layout.operator("hammerpp.drop_to_surface", text="Drop to Floor (-Z)", icon="TRIA_DOWN")
+        op_fl.direction = "FLOOR"
+        op_cl = layout.operator("hammerpp.drop_to_surface", text="Align to Ceiling (+Z)", icon="TRIA_UP")
+        op_cl.direction = "CEILING"
+        layout.operator("hammerpp.view_vmt_source", text="View Material Source (.vmt)...", icon="TEXT")
         layout.separator()
         layout.operator("hammerpp.create_box_brush", text="Create Block Brush")
         layout.operator("hammerpp.prop_scatter_brush", text="Smart Prop Scatter Brush...", icon="PARTICLES")
@@ -207,7 +222,10 @@ class HAMMERPP_MT_context_menu(bpy.types.Menu):
             op_fy.axis = "Y"
             layout.separator()
             layout.operator("hammerpp.apply_current_texture", text="Apply Current Texture", icon="BRUSH_DATA")
+            layout.operator("hammerpp.face_pick_paint_3d", text="3D Single-Face Paint Mode", icon="BRUSH_DATA")
             layout.operator("hammerpp.face_edit_sheet", text="Face Edit Sheet...   (Shift+A)", icon="UV")
+            op_df = layout.operator("hammerpp.drop_to_surface", text="Drop to Floor (-Z)", icon="TRIA_DOWN")
+            op_df.direction = "FLOOR"
             layout.separator()
             layout.operator("hammerpp.quickhide_selected", text="QuickHide Selected   (H)", icon="HIDE_ON")
             layout.operator("hammerpp.color_picker", text="Color Picker...   (C)", icon="COLOR")
