@@ -148,8 +148,11 @@ def _bind_hammerpp_viewport_keys(km):
             kmi_wh.properties.direction = wdir
             _ADDON_KEYMAPS.append((km, kmi_wh))
 
-    # 4. Hammer++ 2D Navigation: MMB drag or Space+LMB/RMB pan
+    # 4. Hammer++ 2D/3D MMB Navigation (also intercept Shift+MMB & Ctrl+MMB so holding Shift/Ctrl while flying never hijacks MMB!)
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.mmb_pan_2d", "MIDDLEMOUSE", "PRESS")))
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.mmb_pan_2d", "MIDDLEMOUSE", "PRESS", shift=True)))
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.mmb_pan_2d", "MIDDLEMOUSE", "PRESS", ctrl=True)))
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.mmb_pan_2d", "MIDDLEMOUSE", "PRESS", shift=True, ctrl=True)))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("view3d.move", "LEFTMOUSE", "PRESS", key_modifier="SPACE")))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("view3d.move", "RIGHTMOUSE", "PRESS", key_modifier="SPACE")))
 

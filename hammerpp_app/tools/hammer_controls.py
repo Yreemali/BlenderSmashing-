@@ -33,6 +33,7 @@ class HAMMERPP_OT_fly_step_3d(bpy.types.Operator):
         default="FORWARD",
     )
     fast: bpy.props.BoolProperty(default=False)
+    from_handoff: bpy.props.BoolProperty(default=False)
 
     _DIR_TO_KEY = {
         "FORWARD": "W",
@@ -86,13 +87,21 @@ class HAMMERPP_OT_fly_step_3d(bpy.types.Operator):
             return {"PASS_THROUGH"}
         self.r3d = r3d
         self.area = context.area
-        init_key = self._DIR_TO_KEY.get(self.direction, "W")
-        self.keys = {init_key}
-        self.shift_held = event.shift or self.fast
-        self.ctrl_held = event.ctrl
-        self._last_time = time.monotonic()
-        # Crisp immediate tap step (~45 HU normal, ~140 HU Shift)
-        self._apply_step(context, 0.05)
+        if self.from_handoff and _HANDOFF_MOVE_KEYS:
+            move_k = _HANDOFF_MOVE_KEYS & {"W", "A", "S", "D", "E", "Q"}
+            self.keys = set(move_k) if move_k else {self._DIR_TO_KEY.get(self.direction, "W")}
+            self.shift_held = event.shift or ("LEFT_SHIFT" in _HANDOFF_MOVE_KEYS or "RIGHT_SHIFT" in _HANDOFF_MOVE_KEYS)
+            self.ctrl_held = event.ctrl or ("LEFT_CTRL" in _HANDOFF_MOVE_KEYS or "RIGHT_CTRL" in _HANDOFF_MOVE_KEYS)
+            _HANDOFF_MOVE_KEYS.clear()
+            self._last_time = time.monotonic()
+        else:
+            init_key = self._DIR_TO_KEY.get(self.direction, "W")
+            self.keys = {init_key}
+            self.shift_held = event.shift or self.fast
+            self.ctrl_held = event.ctrl
+            self._last_time = time.monotonic()
+            # Crisp immediate tap step (~45 HU normal, ~140 HU Shift)
+            self._apply_step(context, 0.05)
         self._timer = context.window_manager.event_timer_add(0.016, window=context.window)
         context.window_manager.modal_handler_add(self)
         return {"RUNNING_MODAL"}
@@ -192,7 +201,14 @@ class HAMMERPP_OT_mmb_pan_2d(bpy.types.Operator):
         if r3d is None:
             return {"PASS_THROUGH"}
         if r3d.view_perspective == "PERSP":
-            # Authentic Hammer++: hold MMB in 3D for center-locked FPS crosshair look, release MMB to exit!
+            moving = bool(_HANDOFF_MOVE_KEYS & {"W", "A", "S", "D", "E", "Q"})
+            # Only pan/zoom on Shift+MMB or Ctrl+MMB when NO movement keys are held!
+            if not moving:
+                if event.shift and not event.ctrl:
+                    return bpy.ops.view3d.move("INVOKE_DEFAULT")
+                if event.ctrl and not event.shift:
+                    return bpy.ops.view3d.zoom("INVOKE_DEFAULT")
+            # Authentic Hammer++: hold MMB in 3D for center-locked FPS crosshair look (works seamlessly with WASD+Shift/Ctrl!)
             return bpy.ops.hammerpp.fly_camera("INVOKE_DEFAULT", hold_mmb=True)
         return bpy.ops.view3d.move("INVOKE_DEFAULT")
 
@@ -214,6 +230,10 @@ class HAMMERPP_OT_fly_camera(bpy.types.Operator):
         self.region = region
         self.keys = set(_HANDOFF_MOVE_KEYS)
         _HANDOFF_MOVE_KEYS.clear()
+        if event.shift:
+            self.keys.add("LEFT_SHIFT")
+        if event.ctrl:
+            self.keys.add("LEFT_CTRL")
         self.speed = 900.0  # Hammer units per second
         self._last_time = time.monotonic()
 
@@ -257,8 +277,21 @@ class HAMMERPP_OT_fly_camera(bpy.types.Operator):
         if context.area:
             context.area.tag_redraw()
 
-    def _finish(self, context):
+    def _finish(self, context, handoff_back: bool = False):
+        still_moving = self.keys & {"W", "A", "S", "D", "E", "Q"} if handoff_back else set()
+        if still_moving:
+            _HANDOFF_MOVE_KEYS.clear()
+            _HANDOFF_MOVE_KEYS.update(still_moving)
+            if "LEFT_SHIFT" in self.keys or "RIGHT_SHIFT" in self.keys:
+                _HANDOFF_MOVE_KEYS.add("LEFT_SHIFT")
+            if "LEFT_CTRL" in self.keys or "RIGHT_CTRL" in self.keys:
+                _HANDOFF_MOVE_KEYS.add("LEFT_CTRL")
         self.cancel(context)
+        if still_moving:
+            try:
+                bpy.ops.hammerpp.fly_step_3d("INVOKE_DEFAULT", from_handoff=True)
+            except Exception:
+                _HANDOFF_MOVE_KEYS.clear()
         return {"FINISHED"}
 
     def cancel(self, context):
@@ -279,9 +312,9 @@ class HAMMERPP_OT_fly_camera(bpy.types.Operator):
 
     def modal(self, context, event):
         if self.hold_mmb and event.type == "MIDDLEMOUSE" and event.value == "RELEASE":
-            return self._finish(context)
+            return self._finish(context, handoff_back=True)
         if event.type == "WINDOW_DEACTIVATE" or (event.type in {"Z", "ESC", "RIGHTMOUSE"} and event.value == "PRESS"):
-            return self._finish(context)
+            return self._finish(context, handoff_back=False)
 
         if event.type == "WHEELUPMOUSE":
             self.speed = min(6000.0, self.speed * 1.25)
