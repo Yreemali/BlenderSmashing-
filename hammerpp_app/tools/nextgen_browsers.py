@@ -349,6 +349,8 @@ _PALETTE_ACTIONS = [
     ("Load Portal File (.prt Visleafs)", "OP", "hammerpp.load_portalfile"),
     ("Smart Auto-Hint Optimizer (Generate HINT/SKIP)", "OP", "hammerpp.smart_auto_hint"),
     ("Clear Auto-Hints", "OP", "hammerpp.clear_auto_hints"),
+    ("Smart Map Optimizer (5-in-1 Preview + Rollback)", "OP", "hammerpp.smart_optimizer_dialog"),
+    ("Rollback Smart Optimization", "OP", "hammerpp.smart_optimizer_rollback"),
     ("Displacement: Sew Edges", "OP", "hammerpp.disp_sew"),
     ("Displacement: Subdivide (Smooth)", "OP", "hammerpp.disp_subdivide"),
     ("Displacement: Invert Alpha", "OP", "hammerpp.disp_invert_alpha"),

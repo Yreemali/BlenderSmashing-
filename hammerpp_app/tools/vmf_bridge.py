@@ -669,6 +669,8 @@ def export_scene_to_vmf(context, vmf_path: str):
             brush_entity_children[eid].append(sblk)
 
     for obj in scene.objects:
+        if obj.get("source_opt_removed", False):
+            continue
         stype = obj.get("source_type", "")
         if stype == "brush":
             cls = obj.get("source_classname", "worldspawn")

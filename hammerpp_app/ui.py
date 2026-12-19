@@ -66,6 +66,8 @@ class HAMMERPP_MT_map(bpy.types.Menu):
         layout.separator()
         layout.operator("hammerpp.smart_auto_hint", text="Smart Auto-Hint Optimizer...", icon="MOD_WIREFRAME")
         layout.operator("hammerpp.clear_auto_hints", text="Clear Auto-Hints", icon="X")
+        layout.operator("hammerpp.smart_optimizer_dialog", text="Smart Map Optimizer (Preview / Rollback)...", icon="MODIFIER")
+        layout.operator("hammerpp.smart_optimizer_rollback", text="Rollback Smart Optimization", icon="LOOP_BACK")
         layout.separator()
         layout.operator("hammerpp.map_properties", text="Map Properties (worldspawn)")
 

@@ -109,6 +109,11 @@ class HAMMERPP_OT_run_map(bpy.types.Operator):
         description="Analyze walls/rooflines in C++20 vbsp to inject optimal visleaf split planes & .prt portals",
         default=True,
     )
+    smart_optimize_compile: bpy.props.BoolProperty(
+        name="Smart Map Optimize at Compile Time (Non-Destructive)",
+        description="Apply Auto-func_detail, Global NODRAW, Adaptive Lightmaps, Prop Fade & Cleaner ONLY to the compiled copy (editor map stays untouched)",
+        default=False,
+    )
     run_vvis: bpy.props.BoolProperty(name="Run VVIS", default=True)
     run_vrad: bpy.props.BoolProperty(name="Run VRAD", default=True)
     extra_args: bpy.props.StringProperty(
@@ -128,7 +133,12 @@ class HAMMERPP_OT_run_map(bpy.types.Operator):
         vmf_path = st.current_vmf_path
         if not vmf_path:
             vmf_path = os.path.join(tempfile.gettempdir(), "hammerpp_untitled.vmf")
-        if not os.path.exists(vmf_path):
+        if self.smart_optimize_compile:
+            from ..tools import smart_optimizer
+            opt_vmf = os.path.splitext(vmf_path)[0] + "_optimized.vmf"
+            smart_optimizer.export_optimized_vmf_non_destructive(context, opt_vmf)
+            vmf_path = opt_vmf
+        elif not os.path.exists(vmf_path):
             vmf_bridge.export_scene_to_vmf(context, vmf_path)
 
         exe_ext = ".exe" if os.name == "nt" else ""
