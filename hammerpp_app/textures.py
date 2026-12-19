@@ -57,7 +57,10 @@ def mount_bsp_pakfile_for_vmf(vmf_path: str):
     home = os.path.expanduser("~")
     for rel in (
         ".local/share/Steam/steamapps/common/GarrysMod/garrysmod/maps",
+        ".local/share/Steam/steamapps/common/GarrysMod/garrysmod/download/maps",
         ".steam/steam/steamapps/common/GarrysMod/garrysmod/maps",
+        ".steam/steam/steamapps/common/GarrysMod/garrysmod/download/maps",
+        "Downloads",
     ):
         d = os.path.join(home, rel)
         if os.path.isdir(d):
