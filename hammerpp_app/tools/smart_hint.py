@@ -831,15 +831,18 @@ def _select_rtx_room_cuts(room, room_probes, room_walls):
 def plan_smart_auto_hints(context, probe_spacing: float = 192.0, rays_per_probe: int = 12,
                           room_budget: int = 28, street_budget: int = 24,
                           min_leaf_size: float = 1024.0, do_rooms: bool = True,
-                          do_multi_level: bool = True, do_streets: bool = True) -> dict:
-    """Pure Dry-Run RTX + Classical BSP planner: analyzes ALL rooms, buildings & streets via dense
-    RTX rays and outputs classical orthogonal HINT/SKIP specs WITHOUT modifying the scene!"""
+                          do_multi_level: bool = True, do_streets: bool = True,
+                          use_gpu_rt: bool = True, gpu_rays: int = 24, gpu_bounces: int = 2) -> dict:
+    """Pure Dry-Run GPU Multi-Bounce Ray Tracing + Classical BSP planner:
+    traces massive bounced rays across the ENTIRE skybox on the GPU, feeds bounce reflections
+    into LOD Z-levels + room/street detailing, and outputs canonical GMod HINT/SKIP specs!"""
     plan = {
         "specs": [],
         "probe_pts": [],
         "probe_rays": [],
         "counts": {
             "total": 0, "probes": 0, "indoor_probes": 0, "rays_cast": 0,
+            "gpu_backend": "CPU", "gpu_rays": 0, "gpu_sec": 0.0,
             "rooms_found": 0, "rooms_cut": 0, "room_cuts": 0, "levels": 0, "street_cuts": 0,
         },
     }
@@ -870,8 +873,6 @@ def plan_smart_auto_hints(context, probe_spacing: float = 192.0, rays_per_probe:
         walls, env_mn, env_mx, ground_z, stories, roof_z,
         probe_spacing=probe_spacing, rays_per_probe=rays_per_probe,
     )
-    plan["probe_pts"] = probe_pts
-    plan["probe_rays"] = probe_rays
 
     counts = plan["counts"]
     counts["probes"] = len(probes)
@@ -879,8 +880,50 @@ def plan_smart_auto_hints(context, probe_spacing: float = 192.0, rays_per_probe:
     counts["rays_cast"] = len(probes) * rays_per_probe
     counts["rooms_found"] = len(indoor_rooms)
 
-    # 2. MULTI-LEVEL HORIZONTAL DETAIL LAYERS (Roofline + Story Ceilings)
+    # 1B. GPU COMPUTE SHADER MULTI-BOUNCE SKYBOX RAY TRACING (massive rays + reflections -> LOD!)
+    gpu_rt = None
+    if use_gpu_rt:
+        from . import gpu_raytracer
+        gpu_rt = gpu_raytracer.run_gpu_skybox_raytrace(
+            walls, env_mn, env_mx,
+            nx=96, ny=96, nz=16,
+            rays_per_voxel=gpu_rays,
+            bounces=gpu_bounces,
+            max_steps=36,
+        )
+        counts["gpu_backend"] = gpu_rt["backend"]
+        counts["gpu_rays"] = gpu_rt["total_rays"]
+        counts["gpu_sec"] = gpu_rt["elapsed_sec"]
+        counts["rays_cast"] += gpu_rt["total_rays"]
+
+        # Inject GPU multi-bounce reflection energy directly into every probe's gradient & heatmap!
+        g_nx, g_ny, g_nz = gpu_rt["nx"], gpu_rt["ny"], gpu_rt["nz"]
+        g_vox = gpu_rt["voxels"]
+        wx = max(1.0, env_mx[0] - env_mn[0])
+        wy = max(1.0, env_mx[1] - env_mn[1])
+        wz = max(1.0, env_mx[2] - env_mn[2])
+        refreshed_pts = []
+        for p in probes:
+            ix = min(g_nx - 1, max(0, int((p["x"] - env_mn[0]) / wx * g_nx)))
+            iy = min(g_ny - 1, max(0, int((p["y"] - env_mn[1]) / wy * g_ny)))
+            iz = min(g_nz - 1, max(0, int((p["z"] - env_mn[2]) / wz * g_nz)))
+            gv = g_vox[iz * g_ny * g_nx + iy * g_nx + ix]
+            if gv is not None and gv[3] >= 0.0:
+                bounce_e = gv[1]
+                p["grad"] = min(1.0, p["grad"] * 0.65 + bounce_e * 0.65)
+                p["sig"] |= gv[2]
+            refreshed_pts.append(((p["x"], p["y"], p["z"]), _rtx_heat_color(max(p["grad"], p["openness"] * 0.7), p["indoor"])))
+        probe_pts = refreshed_pts
+        # Show multi-bounce reflected 3D ray paths from GPU ray tracer!
+        if gpu_rt["sample_bounce_paths"]:
+            probe_rays = list(gpu_rt["sample_bounce_paths"]) + probe_rays[:600]
+
+    plan["probe_pts"] = probe_pts
+    plan["probe_rays"] = probe_rays
+
+    # 2. MULTI-LEVEL HORIZONTAL DETAIL LAYERS (Roofline + Story Ceilings + GPU Reflection LOD Layer!)
     if do_multi_level:
+        used_z = [roof_z]
         plan["specs"].append((
             "level",
             (env_mn[0], env_mn[1], roof_z),
@@ -891,6 +934,7 @@ def plan_smart_auto_hints(context, probe_spacing: float = 192.0, rays_per_probe:
         counts["levels"] += 1
         counts["total"] += 1
         for s_idx, sz in enumerate(stories):
+            used_z.append(sz)
             plan["specs"].append((
                 "level",
                 (env_mn[0], env_mn[1], sz),
@@ -900,6 +944,25 @@ def plan_smart_auto_hints(context, probe_spacing: float = 192.0, rays_per_probe:
             ))
             counts["levels"] += 1
             counts["total"] += 1
+
+        # Add 1 GPU-discovered multi-bounce reflection LOD cutoff layer if a strong reflection jump exists!
+        if gpu_rt is not None and gpu_rt["z_level_scores"]:
+            best_gz = sorted(gpu_rt["z_level_scores"], key=lambda item: item[1], reverse=True)
+            for z_cand, z_score, _vd in best_gz:
+                if z_score < 0.03:
+                    break
+                if ground_z + 96.0 <= z_cand <= env_mx[2] - 96.0 and all(abs(z_cand - uz) >= 128.0 for uz in used_z):
+                    used_z.append(z_cand)
+                    plan["specs"].append((
+                        "level",
+                        (env_mn[0], env_mn[1], z_cand),
+                        (env_mx[0], env_mx[1], z_cand + 16.0),
+                        Vector((0.0, 0.0, -1.0)),
+                        "autohint_level_gpu_bounce_lod",
+                    ))
+                    counts["levels"] += 1
+                    counts["total"] += 1
+                    break
 
     # 3. RTX-DETAILED INDOOR ROOM / BUILDING CUTS (sorted by RTX visibility-gradient * area!)
     if do_rooms and room_budget > 0 and indoor_rooms:
@@ -1055,9 +1118,10 @@ def generate_smart_auto_hints(context, probe_spacing: float = 192.0, rays_per_pr
                               room_budget: int = 28, street_budget: int = 24,
                               min_leaf_size: float = 1024.0, do_rooms: bool = True,
                               do_multi_level: bool = True, do_streets: bool = True,
+                              use_gpu_rt: bool = True, gpu_rays: int = 24, gpu_bounces: int = 2,
                               show_probes: bool = True, show_rays: bool = True,
                               clear_previous: bool = True, preview_only: bool = False, **_kwargs) -> dict:
-    """Entry point: either 3D RTX Dry-Run Preview (`preview_only=True`) or direct Brush Creation."""
+    """Entry point: either 3D GPU-RT Dry-Run Preview (`preview_only=True`) or direct GMod Brush Creation."""
     kwargs = dict(
         probe_spacing=probe_spacing,
         rays_per_probe=rays_per_probe,
@@ -1067,6 +1131,9 @@ def generate_smart_auto_hints(context, probe_spacing: float = 192.0, rays_per_pr
         do_rooms=do_rooms,
         do_multi_level=do_multi_level,
         do_streets=do_streets,
+        use_gpu_rt=use_gpu_rt,
+        gpu_rays=gpu_rays,
+        gpu_bounces=gpu_bounces,
     )
     if preview_only:
         return preview_smart_auto_hints(context, show_probes=show_probes, show_rays=show_rays, **kwargs)
@@ -1075,48 +1142,58 @@ def generate_smart_auto_hints(context, probe_spacing: float = 192.0, rays_per_pr
 
 
 class HAMMERPP_OT_smart_auto_hint(bpy.types.Operator):
-    """RTX-Style Dense Raytraced Visibility + Classical vbsp BSP Auto-Hint Optimizer."""
+    """GPU Multi-Bounce Ray Tracing + Classical vbsp BSP Auto-Hint Optimizer."""
     bl_idname = "hammerpp.smart_auto_hint"
-    bl_label = "Smart Auto-Hint Optimizer (RTX Probes + Classical BSP)"
-    bl_description = "Cast dense RTX-style visibility rays across ALL rooms, buildings & streets, preview HINT planes in 3D, and place classical compiler HINT/SKIP brushes"
+    bl_label = "Smart Auto-Hint Optimizer (GPU Ray Tracing + Classical BSP)"
+    bl_description = "Trace massive multi-bounce 3D rays across the entire skybox on the GPU, map reflections into LOD levels, preview in 3D, and pack into GMod HINT/SKIP brushes"
     bl_options = {"UNDO"}
 
     preview_only: bpy.props.BoolProperty(
         name="3D Preview Only (Don't Create Brushes Yet)",
         default=True,
-        description="Render planned HINT planes (Gold=Rooms, Blue=Levels, Green=Streets) + dense RTX probes in 3D before creating brushes",
+        description="Render planned HINT planes (Gold=Rooms, Blue=Levels, Green=Streets) + GPU bounced rays & heatmap in 3D",
     )
+    use_gpu_rt: bpy.props.BoolProperty(
+        name="GPU Compute Multi-Bounce Ray Tracing (Skybox Reflections -> LOD)",
+        default=True,
+        description="Execute parallel 3D-DDA multi-bounce ray tracing on the GPU across the entire skybox volume",
+    )
+    gpu_rays: bpy.props.IntProperty(name="GPU Rays per 3D Skybox Voxel", default=24, min=8, max=64)
+    gpu_bounces: bpy.props.IntProperty(name="Ray Reflection Bounces", default=2, min=1, max=4)
     probe_spacing: bpy.props.FloatProperty(
         name="RTX Probe Spacing in Buildings (HU)",
         default=192.0, min=96.0, max=512.0,
         description="Smaller = denser RTX probe cloud across every room and building",
     )
-    rays_per_probe: bpy.props.IntProperty(name="RTX Rays per Probe (360°)", default=12, min=8, max=24)
+    rays_per_probe: bpy.props.IntProperty(name="Indoor Probe Rays (360°)", default=12, min=8, max=24)
     do_rooms: bpy.props.BoolProperty(name="Adaptive Room / Building Detail Cuts", default=True)
     room_budget: bpy.props.IntProperty(name="Indoor Room Cuts Budget", default=28, min=0, max=96)
-    do_multi_level: bpy.props.BoolProperty(name="Multi-Level Story & Roofline Layers", default=True)
+    do_multi_level: bpy.props.BoolProperty(name="Multi-Level Story, Roofline & GPU Bounce LOD Layers", default=True)
     do_streets: bpy.props.BoolProperty(name="Classical Compiler Street BSP Cuts (Wall-Clipped)", default=True)
     street_budget: bpy.props.IntProperty(name="Street Cuts Budget", default=24, min=0, max=64)
     min_leaf_size: bpy.props.FloatProperty(name="Min Street Sector (HU)", default=1024.0, min=384.0, max=4096.0)
     show_probes: bpy.props.BoolProperty(name="Show Dense RTX Visibility Probes", default=True)
-    show_rays: bpy.props.BoolProperty(name="Show RTX Sightline Rays", default=True)
+    show_rays: bpy.props.BoolProperty(name="Show Reflected 3D Ray Paths", default=True)
     clear_previous: bpy.props.BoolProperty(name="Replace Previous Auto-Hints", default=True)
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=480)
+        return context.window_manager.invoke_props_dialog(self, width=490)
 
     def draw(self, context):
         layout = self.layout
-        layout.label(text="RTX Visibility Field + Classical vbsp BSP Optimizer:", icon="MOD_SOLIDIFY")
+        layout.label(text="GPU Multi-Bounce Ray Tracing + GMod HINT/SKIP:", icon="MOD_SOLIDIFY")
         box_mode = layout.box()
         box_mode.prop(self, "preview_only")
         if self.preview_only:
-            box_mode.label(text="Preview: Gold=Rooms | Blue=Levels | Green=Streets | Dots=RTX Heatmap", icon="HIDE_OFF")
-        box_rtx = layout.box()
-        box_rtx.label(text="RTX Dense Ray-Tracing Field (All Rooms & Buildings):", icon="LIGHT_SUN")
-        box_rtx.prop(self, "probe_spacing")
-        box_rtx.prop(self, "rays_per_probe")
-        row = box_rtx.row(align=True)
+            box_mode.label(text="Preview: Gold=Rooms | Blue=LOD Levels | Green=Streets | Rays=Bounces", icon="HIDE_OFF")
+        box_gpu = layout.box()
+        box_gpu.prop(self, "use_gpu_rt")
+        if self.use_gpu_rt:
+            row_g = box_gpu.row(align=True)
+            row_g.prop(self, "gpu_rays")
+            row_g.prop(self, "gpu_bounces")
+        box_gpu.prop(self, "probe_spacing")
+        row = box_gpu.row(align=True)
         row.prop(self, "show_probes")
         row.prop(self, "show_rays")
         layout.separator()
@@ -1143,6 +1220,9 @@ class HAMMERPP_OT_smart_auto_hint(bpy.types.Operator):
             do_rooms=self.do_rooms,
             do_multi_level=self.do_multi_level,
             do_streets=self.do_streets,
+            use_gpu_rt=self.use_gpu_rt,
+            gpu_rays=self.gpu_rays,
+            gpu_bounces=self.gpu_bounces,
             show_probes=self.show_probes,
             show_rays=self.show_rays,
             clear_previous=self.clear_previous,
@@ -1151,18 +1231,19 @@ class HAMMERPP_OT_smart_auto_hint(bpy.types.Operator):
         if res["total"] == 0:
             self.report({"WARNING"}, "No suitable rooms/streets found for Auto-Hints.")
             return {"CANCELLED"}
+        gpu_tag = f"{res['gpu_backend']}: {res['rays_cast']:,} rays ({res['gpu_sec']:.2f}s)"
         if self.preview_only:
             self.report(
                 {"INFO"},
-                f"RTX Preview: {res['probes']} probes ({res['rays_cast']} rays, {res['rooms_found']} rooms/buildings) -> "
-                f"{res['total']} HINT planes ({res['room_cuts']} room, {res['levels']} levels, {res['street_cuts']} street). "
-                f"Use 'Apply Hint Preview' to build brushes.",
+                f"{gpu_tag} -> Preview {res['total']} GMod HINT planes "
+                f"({res['room_cuts']} room, {res['levels']} LOD levels, {res['street_cuts']} street). "
+                f"Click 'Apply Hint Preview' to build brushes.",
             )
         else:
             self.report(
                 {"INFO"},
-                f"Created {res['total']} HINT/SKIP brushes from {res['probes']} RTX probes "
-                f"({res['room_cuts']} room, {res['levels']} levels, {res['street_cuts']} street).",
+                f"{gpu_tag} -> Packed {res['total']} GMod HINT/SKIP brushes "
+                f"({res['room_cuts']} room, {res['levels']} LOD levels, {res['street_cuts']} street).",
             )
         return {"FINISHED"}
 
