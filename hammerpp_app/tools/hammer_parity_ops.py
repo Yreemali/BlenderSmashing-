@@ -613,13 +613,19 @@ def _autosave_timer_tick():
             return 60.0
         if (now - _LAST_AUTOSAVE_TS) >= mins * 60.0 and len(ctx.scene.objects) > 0:
             os.makedirs(_AUTOSAVE_DIR, exist_ok=True)
-            base = os.path.splitext(os.path.basename(st.current_vmf_path or "untitled"))[0]
+            raw_base = os.path.splitext(os.path.basename(st.current_vmf_path or "untitled"))[0]
+            base = re.sub(r"(_autosave(?:_\d+)?)+$", "", raw_base) or "untitled"
             _AUTOSAVE_SLOT = (_AUTOSAVE_SLOT % 5) + 1
             out_path = os.path.join(_AUTOSAVE_DIR, f"{base}_autosave_{_AUTOSAVE_SLOT}.vmf")
             from . import vmf_bridge
             old_path = st.current_vmf_path
             vmf_bridge.export_scene_to_vmf(ctx, out_path)
             st.current_vmf_path = old_path
+            try:
+                from .. import state as _state
+                _state.update_hammerpp_window_title(ctx.scene)
+            except Exception:
+                pass
             _LAST_AUTOSAVE_TS = now
             print(f"[BlenderSmashing++] Autosaved recovery copy -> {out_path}")
     except Exception:
