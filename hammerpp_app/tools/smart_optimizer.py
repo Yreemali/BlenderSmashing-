@@ -111,9 +111,10 @@ def analyze_map_optimizations(scene, do_detail: bool = True, do_nodraw: bool = T
         stype = obj.get("source_type", "")
         cls = (obj.get("source_classname", "") or "").lower()
         if stype == "brush" and obj.type == "MESH" and obj.data is not None:
+            is_chunk = bool(obj.get("source_chunk_solids_json", ""))
             mn, mx = _world_aabb(obj)
             sz = (mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2])
-            brushes.append({"obj": obj, "name": obj.name, "cls": cls, "mn": mn, "mx": mx, "sz": sz})
+            brushes.append({"obj": obj, "name": obj.name, "cls": cls, "mn": mn, "mx": mx, "sz": sz, "is_chunk": is_chunk})
         elif cls == "prop_static":
             if obj.type == "MESH" and obj.data is not None:
                 mn, mx = _world_aabb(obj)
@@ -141,6 +142,8 @@ def analyze_map_optimizations(scene, do_detail: bool = True, do_nodraw: bool = T
     if do_detail and brushes:
         shell_margin = 4.0
         for b in brushes:
+            if b["is_chunk"]:
+                continue
             if b["cls"] and b["cls"] != "worldspawn":
                 continue
             obj = b["obj"]
@@ -259,6 +262,8 @@ def analyze_map_optimizations(scene, do_detail: bool = True, do_nodraw: bool = T
     if do_cleanup:
         seen_brushes = set()
         for b in brushes:
+            if b["is_chunk"]:
+                continue
             mn, mx, sz = b["mn"], b["mx"], b["sz"]
             if min(sz) < 0.5:
                 dup_items.append((b["name"], "degenerate (<0.5 HU)", mn, mx))

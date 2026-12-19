@@ -699,6 +699,7 @@ def export_scene_to_vmf(context, vmf_path: str):
                             side.uv.smoothing_groups = int(sm.get("smoothing_groups", 0))
                             sides_list.append(side)
                         solid.sides = sides_list
+                        solid.build_windings()
                         if solid.is_valid_convex():
                             _emit_solid_to_target(solid, cls, obj.get("source_entity_id", 0))
                     continue
