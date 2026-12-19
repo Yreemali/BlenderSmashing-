@@ -290,22 +290,27 @@ def _create_hint_skip_box(context, mn, mx, hint_normal: Vector, name: str):
     return obj
 
 
-def _create_hint_skip_wedge_45(context, x0, y0, x1, y1, z0, z1, diag_normal: Vector, name: str):
-    """Build a canonical Valve 45-degree triangular prism: 1 diagonal TOOLSHINT face + 4 TOOLSSKIP faces."""
+def _create_hint_skip_wedge_45(context, wx, wy, sx, sy, span, z0, z1, name: str):
+    """Build a TRUE Valve 45° corner wedge: diagonal TOOLSHINT runs FROM building corner (wx, wy)
+    at 45° along (sx, sy) directly TO the opposite wall (wx + sx*span, wy + sy*span).
+    All 4 other faces (2 legs + top + bottom) are TOOLS/TOOLSSKIP."""
     from . import vmf_bridge, hammer_parity_ops
+    x0 = min(wx, wx + sx * span)
+    x1 = max(wx, wx + sx * span)
+    y0 = min(wy, wy + sy * span)
+    y1 = max(wy, wy + sy * span)
     solid = sc.BrushSolid.create_box(
         sc.Vec3(x0, y0, z0),
         sc.Vec3(x1, y1, z1),
         "TOOLS/TOOLSSKIP",
     )
-    cx = (x0 + x1) * 0.5
-    cy = (y0 + y1) * 0.5
-    cz = (z0 + z1) * 0.5
-    dn = diag_normal.normalized()
-    # Plane passes through center of the square box with outward normal dn (cuts box cleanly into 45° wedge)
+    # Diagonal vector along the hint cut is (sx, sy, 0) -> plane normal is perpendicular: (-sy, sx, 0)
+    inv_s2 = 1.0 / math.sqrt(2.0)
+    nx = -float(sy) * inv_s2
+    ny = float(sx) * inv_s2
     p = sc.Plane()
-    p.normal = sc.Vec3(dn.x, dn.y, 0.0)
-    p.dist = dn.x * cx + dn.y * cy
+    p.normal = sc.Vec3(nx, ny, 0.0)
+    p.dist = nx * wx + ny * wy
     solid.clip_by_plane(p, "TOOLS/TOOLSHINT")
     solid.build_windings()
     if not solid.is_valid_convex():
@@ -317,6 +322,7 @@ def _create_hint_skip_wedge_45(context, x0, y0, x1, y1, z0, z1, diag_normal: Vec
     obj["source_visgroup"] = "AutoHints"
 
     # Guarantee ONLY the diagonal 45° face is TOOLSHINT and all 4 other faces are TOOLSSKIP
+    dn = Vector((nx, ny, 0.0))
     if obj.data is not None:
         best_i = 0
         best_d = -2.0
@@ -331,10 +337,10 @@ def _create_hint_skip_wedge_45(context, x0, y0, x1, y1, z0, z1, diag_normal: Vec
     return obj
 
 
-def generate_smart_auto_hints(context, max_hints: int = 20, min_spacing: float = 512.0,
+def generate_smart_auto_hints(context, max_hints: int = 32, min_spacing: float = 512.0,
                               do_roofline: bool = True, do_corners: bool = True,
                               do_streets: bool = True, clear_previous: bool = True) -> dict:
-    """Place canonical Valve HINT/SKIP blocks & 45° corner wedges strictly inside the main skybox."""
+    """Place canonical Valve HINT/SKIP blocks & 45° corner wedges evenly across the ENTIRE map."""
     if sc is None:
         return {"total": 0, "roofline": 0, "wedges": 0, "streets": 0}
 
@@ -384,7 +390,7 @@ def generate_smart_auto_hints(context, max_hints: int = 20, min_spacing: float =
     created_any = False
 
     # ------------------------------------------------------------------
-    # 1. CANONICAL ROOFLINE HORIZONTAL HINT BLOCK (1 large skybox-wide slab)
+    # 1. CANONICAL ROOFLINE HORIZONTAL HINT BLOCK (1 full skybox-wide slab)
     # ------------------------------------------------------------------
     if do_roofline and max_hints >= 1:
         _ensure_autohints_visgroup(scene)
@@ -400,27 +406,21 @@ def generate_smart_auto_hints(context, max_hints: int = 20, min_spacing: float =
         counts["total"] = 1
 
     # ------------------------------------------------------------------
-    # 2. DETECT TRUE EXTERIOR BUILDING CORNERS ON THE 2D STREET GRID
-    #    A real exterior corner has a solid 2x2 building block on one quadrant
-    #    and wide open street (>= 4 cells = 256 HU) extending along both open axes.
+    # 2. DETECT EXTERIOR BUILDING CORNERS & OPEN STREET PORTALS ON 2D GRID
     # ------------------------------------------------------------------
-    wedge_cands = []   # (score, x0, y0, x1, y1, diag_normal, cx, cy)
+    wedge_cands = []   # (score, wx, wy, sx, sy, span, cx, cy)
     street_cands = []  # (score, axis, coord, span_a, span_b, normal, cx, cy)
 
     for iy in range(2, ny - 2):
         for ix in range(2, nx - 2):
             if not grid[iy][ix]:
                 continue
-            # Check all 4 diagonal corner orientations (sx, sy) in {(-1,-1), (-1,1), (1,-1), (1,1)}
-            # where (ix + sx, iy), (ix, iy + sy), (ix + sx, iy + sy) are OPEN street,
-            # and (ix - sx, iy), (ix, iy - sy) are SOLID building walls.
             for sx in (-1, 1):
                 for sy in (-1, 1):
                     if _is_solid(ix + sx, iy) or _is_solid(ix, iy + sy) or _is_solid(ix + sx, iy + sy):
                         continue
                     if not (_is_solid(ix - sx, iy) and _is_solid(ix, iy - sy)):
                         continue
-                    # Measure how long the two building facades are behind this corner
                     wall_x_len = 0
                     while wall_x_len < 16 and _is_solid(ix - sx * (wall_x_len + 1), iy):
                         wall_x_len += 1
@@ -428,106 +428,136 @@ def generate_smart_auto_hints(context, max_hints: int = 20, min_spacing: float =
                     while wall_y_len < 16 and _is_solid(ix, iy - sy * (wall_y_len + 1)):
                         wall_y_len += 1
                     if wall_x_len < 2 or wall_y_len < 2:
-                        continue  # Skip tiny pillars/props — only real buildings!
+                        continue
 
-                    # Raycast across open street from corner in +sx and +sy directions
-                    open_x, hit_x = _ray_open_steps(ix, iy, sx, 0, max_steps=40)
-                    open_y, hit_y = _ray_open_steps(ix, iy, 0, sy, max_steps=40)
+                    open_x, hit_x = _ray_open_steps(ix, iy, sx, 0, max_steps=44)
+                    open_y, hit_y = _ray_open_steps(ix, iy, 0, sy, max_steps=44)
 
-                    # World corner point (exact exterior corner of building cell)
-                    wx = gx0 + (ix + (1 if sx > 0 else 0)) * cell
-                    wy = gy0 + (iy + (1 if sy > 0 else 0)) * cell
+                    wx = _snap16(gx0 + (ix + (1 if sx > 0 else 0)) * cell)
+                    wy = _snap16(gy0 + (iy + (1 if sy > 0 else 0)) * cell)
 
-                    # (A) 45° Corner Wedge Hint: when open street extends >= 4 cells (256 HU) in BOTH directions
-                    if do_corners and open_x >= 4 and open_y >= 4:
-                        # Size the 45° wedge to cleanly cut the intersection (capped to open diagonal)
-                        diag_steps = 0
-                        max_d = min(open_x, open_y, 12)
-                        while diag_steps < max_d:
-                            nx_c = ix + sx * (diag_steps + 1)
-                            ny_c = iy + sy * (diag_steps + 1)
-                            if _is_solid(nx_c, ny_c) or _is_solid(nx_c, iy + sy) or _is_solid(ix + sx, ny_c):
-                                break
-                            diag_steps += 1
-                        if diag_steps >= 4:
-                            span = diag_steps * cell
-                            x0 = _snap16(min(wx, wx + sx * span))
-                            x1 = _snap16(max(wx, wx + sx * span))
-                            y0 = _snap16(min(wy, wy + sy * span))
-                            y1 = _snap16(max(wy, wy + sy * span))
-                            # Clamp strictly inside main skybox
-                            x0 = max(env_mn[0], x0)
-                            x1 = min(env_mx[0], x1)
-                            y0 = max(env_mn[1], y0)
-                            y1 = min(env_mx[1], y1)
-                            if x1 - x0 >= 192.0 and y1 - y0 >= 192.0:
+                    # (A) True 45° Corner Wedge Hint:
+                    # ONLY place when diagonal ray from building corner (wx, wy) along (sx, sy)
+                    # actually HITS an opposite wall/corner (3..16 cells = 192..1024 HU) so both ends seal!
+                    if do_corners and open_x >= 3 and open_y >= 3:
+                        diag_steps, hit_diag = _ray_open_steps(ix, iy, sx, sy, max_steps=16)
+                        if hit_diag and 3 <= diag_steps <= 16:
+                            span = _snap16(diag_steps * cell)
+                            ex = wx + sx * span
+                            ey = wy + sy * span
+                            if (env_mn[0] <= min(wx, ex) and max(wx, ex) <= env_mx[0] and
+                                    env_mn[1] <= min(wy, ey) and max(wy, ey) <= env_mx[1]):
                                 score = (wall_x_len + wall_y_len) * span
                                 wedge_cands.append((
-                                    score, x0, y0, x1, y1,
-                                    Vector((float(sx), float(sy), 0.0)),
-                                    (x0 + x1) * 0.5, (y0 + y1) * 0.5,
+                                    score, wx, wy, sx, sy, span,
+                                    (wx + ex) * 0.5, (wy + ey) * 0.5,
                                 ))
 
-                    # (B) Street Sector Portal Block: wall-to-wall across open street (4..36 cells = 256..2304 HU)
+                    # (B) Wall-to-Wall Street Sector Portal Block (strictly spanning open street 256..2816 HU)
                     if do_streets:
-                        # Continue Y-aligned facade into open +sy street (plane at X = wx)
-                        if hit_y and 4 <= open_y <= 36:
-                            sy0 = _snap16(min(wy, wy + sy * open_y * cell))
-                            sy1 = _snap16(max(wy, wy + sy * open_y * cell))
-                            sy0 = max(env_mn[1], sy0)
-                            sy1 = min(env_mx[1], sy1)
+                        if hit_y and 4 <= open_y <= 44:
+                            sy0 = max(env_mn[1], _snap16(min(wy, wy + sy * open_y * cell)))
+                            sy1 = min(env_mx[1], _snap16(max(wy, wy + sy * open_y * cell)))
                             if sy1 - sy0 >= 256.0 and env_mn[0] + 64.0 < wx < env_mx[0] - 64.0:
                                 score = wall_y_len * (sy1 - sy0)
                                 street_cands.append((
-                                    score, 0, _snap16(wx), sy0, sy1,
+                                    score, 0, wx, sy0, sy1,
                                     Vector((1.0, 0.0, 0.0)),
-                                    _snap16(wx), (sy0 + sy1) * 0.5,
+                                    wx, (sy0 + sy1) * 0.5,
                                 ))
-                        # Continue X-aligned facade into open +sx street (plane at Y = wy)
-                        if hit_x and 4 <= open_x <= 36:
-                            sx0 = _snap16(min(wx, wx + sx * open_x * cell))
-                            sx1 = _snap16(max(wx, wx + sx * open_x * cell))
-                            sx0 = max(env_mn[0], sx0)
-                            sx1 = min(env_mx[0], sx1)
+                        if hit_x and 4 <= open_x <= 44:
+                            sx0 = max(env_mn[0], _snap16(min(wx, wx + sx * open_x * cell)))
+                            sx1 = min(env_mx[0], _snap16(max(wx, wx + sx * open_x * cell)))
                             if sx1 - sx0 >= 256.0 and env_mn[1] + 64.0 < wy < env_mx[1] - 64.0:
                                 score = wall_x_len * (sx1 - sx0)
                                 street_cands.append((
-                                    score, 1, _snap16(wy), sx0, sx1,
+                                    score, 1, wy, sx0, sx1,
                                     Vector((0.0, 1.0, 0.0)),
-                                    (sx0 + sx1) * 0.5, _snap16(wy),
+                                    (sx0 + sx1) * 0.5, wy,
                                 ))
 
     # ------------------------------------------------------------------
-    # 3. SELECT NON-OVERLAPPING TOP WEDGES + STREET PORTALS WITHIN BUDGET
+    # 3. MAP-WIDE SECTOR ROUND-ROBIN SELECTION (even coverage across ALL districts!)
     # ------------------------------------------------------------------
-    wedge_cands.sort(key=lambda c: c[0], reverse=True)
-    street_cands.sort(key=lambda c: c[0], reverse=True)
+    map_w = max(1.0, env_mx[0] - env_mn[0])
+    map_h = max(1.0, env_mx[1] - env_mn[1])
+    sec_nx = max(2, min(5, int(round(map_w / 2400.0))))
+    sec_ny = max(2, min(4, int(round(map_h / 2400.0))))
+
+    def _sector_id(cx, cy):
+        ix = min(sec_nx - 1, max(0, int((cx - env_mn[0]) / map_w * sec_nx)))
+        iy = min(sec_ny - 1, max(0, int((cy - env_mn[1]) / map_h * sec_ny)))
+        return (ix, iy)
+
+    def _round_robin_order(cands, cx_idx, cy_idx):
+        buckets = {}
+        for c in sorted(cands, key=lambda item: item[0], reverse=True):
+            sid = _sector_id(c[cx_idx], c[cy_idx])
+            buckets.setdefault(sid, []).append(c)
+        ordered = []
+        keys = sorted(buckets.keys())
+        while True:
+            progressed = False
+            for k in keys:
+                if buckets[k]:
+                    ordered.append(buckets[k].pop(0))
+                    progressed = True
+            if not progressed:
+                break
+        return ordered
+
+    ordered_streets = _round_robin_order(street_cands, 6, 7)
+    ordered_wedges = _round_robin_order(wedge_cands, 6, 7)
 
     rem = max(0, max_hints - counts["total"])
-    wedge_budget = int(rem * 0.55) if (do_corners and do_streets and street_cands) else (rem if do_corners else 0)
+    # Prioritize clean wall-to-wall street portals (~65%) + true wall-sealed 45° wedges (~35%)
+    street_budget = int(rem * 0.65) if (do_streets and do_corners and ordered_wedges) else (rem if do_streets else 0)
     placed_centers = []  # (cx, cy, kind, axis, coord)
 
     def _far_enough(cx, cy, kind, axis=-1, coord=0.0):
         for ex_x, ex_y, ex_k, ex_ax, ex_c in placed_centers:
-            dist = math.hypot(cx - ex_x, cy - ex_y)
-            if dist < min_spacing:
+            if math.hypot(cx - ex_x, cy - ex_y) < min_spacing:
                 return False
             if kind == "streets" and ex_k == "streets" and axis == ex_ax and abs(coord - ex_c) < min_spacing * 0.75:
                 return False
         return True
 
-    # Place canonical 45° Corner Wedges
-    if wedge_cands and wedge_budget > 0:
+    # Place Wall-to-Wall Street Sector Portals evenly across all map sectors first
+    if ordered_streets and street_budget > 0:
         if not created_any:
             _ensure_autohints_visgroup(scene)
             created_any = True
-        for _sc, x0, y0, x1, y1, dn, cx, cy in wedge_cands:
-            if counts["wedges"] >= wedge_budget or counts["total"] >= max_hints:
+        for _sc, axis, coord, a0, a1, nvec, cx, cy in ordered_streets:
+            if counts["streets"] >= street_budget or counts["total"] >= max_hints:
+                break
+            if not _far_enough(cx, cy, "streets", axis, coord):
+                continue
+            if axis == 0:
+                mn = (coord - 16.0, a0, ground_z)
+                mx = (coord + 16.0, a1, roof_z)
+            else:
+                mn = (a0, coord - 16.0, ground_z)
+                mx = (a1, coord + 16.0, roof_z)
+            _create_hint_skip_box(
+                context, mn, mx, nvec,
+                f"autohint_street_{counts['streets'] + 1}",
+            )
+            counts["streets"] += 1
+            counts["total"] += 1
+            placed_centers.append((cx, cy, "streets", axis, coord))
+
+    # Place True 45° Corner Wedges (corner-to-wall sealed) evenly across all map sectors
+    if ordered_wedges and counts["total"] < max_hints:
+        if not created_any:
+            _ensure_autohints_visgroup(scene)
+            created_any = True
+        for _sc, wx, wy, sx, sy, span, cx, cy in ordered_wedges:
+            if counts["total"] >= max_hints:
                 break
             if not _far_enough(cx, cy, "wedges"):
                 continue
             obj = _create_hint_skip_wedge_45(
-                context, x0, y0, x1, y1, ground_z, roof_z, dn,
+                context, wx, wy, sx, sy, span, ground_z, roof_z,
                 f"autohint_wedge45_{counts['wedges'] + 1}",
             )
             if obj is not None:
@@ -535,12 +565,9 @@ def generate_smart_auto_hints(context, max_hints: int = 20, min_spacing: float =
                 counts["total"] += 1
                 placed_centers.append((cx, cy, "wedges", -1, 0.0))
 
-    # Place full-height, wall-to-wall Street Sector Portal Hint Blocks (32 HU thick)
-    if street_cands and counts["total"] < max_hints:
-        if not created_any:
-            _ensure_autohints_visgroup(scene)
-            created_any = True
-        for _sc, axis, coord, a0, a1, nvec, cx, cy in street_cands:
+    # Top up remaining budget with any leftover street portals if wedges were sparse
+    if ordered_streets and counts["total"] < max_hints:
+        for _sc, axis, coord, a0, a1, nvec, cx, cy in ordered_streets:
             if counts["total"] >= max_hints:
                 break
             if not _far_enough(cx, cy, "streets", axis, coord):
@@ -573,10 +600,10 @@ class HAMMERPP_OT_smart_auto_hint(bpy.types.Operator):
     """Canonical Source Engine Smart Auto-Hint & Skip Optimizer (Valve VDC rules)."""
     bl_idname = "hammerpp.smart_auto_hint"
     bl_label = "Smart Auto-Hint Optimizer"
-    bl_description = "Place canonical Valve HINT/SKIP blocks & 45° corner wedges strictly inside the main skybox (no window strips)"
+    bl_description = "Place canonical Valve HINT/SKIP blocks & 45° corner wedges evenly across the entire map"
     bl_options = {"UNDO"}
 
-    max_hints: bpy.props.IntProperty(name="Max Hints Budget", default=20, min=1, max=64)
+    max_hints: bpy.props.IntProperty(name="Max Hints Budget", default=32, min=1, max=64)
     min_spacing: bpy.props.FloatProperty(name="Min Spacing (HU)", default=512.0, min=192.0, max=2048.0)
     do_roofline: bpy.props.BoolProperty(name="Roofline Horizontal Hint Block (Cut Skybox)", default=True)
     do_corners: bpy.props.BoolProperty(name="45° Corner Wedge Hints (Building Corners)", default=True)
