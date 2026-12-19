@@ -1,37 +1,36 @@
-"""Clean Source Engine (vbsp SelectSplitSide) Wall-Clipped Auto-Hint Optimizer.
+"""Visibility-Probe Room & Multi-Level Source Engine Auto-Hint Optimizer.
 
-100% faithful to Valve Source Engine (`vbsp` + `vvis`) visibility mechanics:
-  - ZERO floating "wings/fins" sticking out into open space.
-  - ZERO hint planes slicing blindly through solid buildings.
-  - Every single generated brush has strictly 1 `TOOLS/TOOLSHINT` face + 5 `TOOLS/TOOLSSKIP` faces.
+Places canonical 1x TOOLS/TOOLSHINT + 5x TOOLS/TOOLSSKIP brushes driven by actual raycast
+visibility signatures from N observer probes:
 
-How it works:
-  1. Main Skybox Isolation:
-     - Unpacks all worldspawn brushes (including `source_chunk_solids_json`).
-     - Detects the largest connected `TOOLS/TOOLSSKYBOX` cluster and excludes 3D skyboxes
-       (`sky_camera`) and off-map admin/secret rooms.
-  2. Ground & Roofline Detection:
-     - Detects dominant street elevation (`ground_z`) and upper building roofline (`roof_z`).
-  3. Roofline Horizontal Hint (Optional, 1 clean slab):
-     - 1 skybox-wide horizontal `HINT/SKIP` slab at `Z = roof_z` (`1 TOOLSHINT` bottom face +
-       `5 TOOLSSKIP` faces) separating the open sky volume from the playable streets.
-  4. Wall-Clipped Modified `vbsp::SelectSplitSide` Street & Alley Cuts:
-     - Uses a max-heap BSP tree (always splitting the largest remaining region first -> 100% even
-       coverage across the entire map) to pick real structural wall planes (`X` or `Y`).
-     - **Wall-Interval Subtraction:** Before creating a hint brush along a split plane, subtracts
-       all intervals occupied by solid buildings along that plane. Only the pure **open street /
-       alley segments** (`>= 192 HU` wide) stretching cleanly **from one building wall to the
-       opposite building wall (or skybox)** become `HINT/SKIP` brushes (`ground_z..roof_z`).
-  5. Flush Passage / Tunnel Threshold Seals:
-     - Detects real wide passages/archways/entrances (`96..320 HU`) between facing structural walls
-       and places a flush `HINT/SKIP` seal strictly INSIDE the opening (wall-to-wall, floor-to-lintel),
-       never sticking out into the street.
+  1. Interior Room Detection & Visibility-Probe Partitioning:
+     - Detects enclosed interior rooms on ALL floors (1st, 2nd, 3rd floors) from ceiling/floor
+       slabs + surrounding walls inside the main skybox.
+     - Detects all openings ("дырки" — doors & windows) around each room's perimeter.
+     - Places an N-point grid of eye-level visibility probes inside each room and casts rays
+       from every probe toward every opening and external sightline sector to compute each
+       probe's **Visibility Signature** (which openings & street sectors are visible from it).
+     - Finds the exact transition planes where the visibility signature changes and splits each
+       room into 2–3 optimal visibility zones using clean wall-to-wall, floor-to-ceiling
+       `HINT/SKIP` brushes (`1 TOOLSHINT + 5 TOOLSSKIP`).
+  2. Multi-Level Inter-Building Detail Layers:
+     - Detects dominant building story heights (e.g., 1st-floor ceiling & upper roofline).
+     - Places horizontal level-of-detail `HINT/SKIP` planes between buildings (ground-story
+       cutoff + full-skybox roofline cutoff) so street-level players don't render distant
+       upper floors/sky visleafs.
+  3. Wall-Clipped Street BSP Partitioning:
+     - Partitions open street corridors evenly across the map using modified `vbsp::SelectSplitSide`
+       with building-interval subtraction (hints NEVER slice through solid houses).
+  4. Optional 3D Visibility-Probe & Ray Overlay (zero per-frame GPU allocations):
+     - Visualizes room probes (colored by visibility zone) and sightline rays toward openings.
 """
 
 import heapq
 import json
 import math
 import bpy
+import gpu
+from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 
 try:
@@ -46,9 +45,98 @@ _NON_STRUCTURAL_TOKENS = (
     "blocklight", "blockbullets", "ladder", "nodraw", "glass", "window",
 )
 
+# Pre-baked 3D overlay cache for Visibility Probes & Rays (0 per-frame allocations!)
+_PROBE_POINTS = []   # list of ((x, y, z), (r, g, b, a))
+_PROBE_RAYS = []     # list of ((x0, y0, z0), (x1, y1, z1))
+_DRAW_HANDLE = None
+_BATCH_RAYS = None
+_BATCH_PTS = None
+_SHADER_FLAT = None
+_SHADER_SMOOTH = None
+
+_ZONE_PALETTE = (
+    (0.20, 0.95, 0.55, 0.95),  # Zone 0: green
+    (0.20, 0.75, 1.00, 0.95),  # Zone 1: cyan
+    (1.00, 0.78, 0.15, 0.95),  # Zone 2: amber
+    (1.00, 0.35, 0.65, 0.95),  # Zone 3: magenta
+    (0.70, 0.45, 1.00, 0.95),  # Zone 4: violet
+)
+
 
 def _snap16(v: float) -> float:
     return round(v / 16.0) * 16.0
+
+
+def _rebuild_probe_overlay():
+    global _BATCH_RAYS, _BATCH_PTS, _SHADER_FLAT, _SHADER_SMOOTH
+    _BATCH_RAYS = None
+    _BATCH_PTS = None
+    if bpy.app.background or (not _PROBE_POINTS and not _PROBE_RAYS):
+        return
+    try:
+        if _SHADER_FLAT is None:
+            _SHADER_FLAT = gpu.shader.from_builtin("UNIFORM_COLOR")
+        if _SHADER_SMOOTH is None:
+            _SHADER_SMOOTH = gpu.shader.from_builtin("SMOOTH_COLOR")
+        if _PROBE_RAYS:
+            line_pos = []
+            for a, b in _PROBE_RAYS:
+                line_pos.append(a)
+                line_pos.append(b)
+            _BATCH_RAYS = batch_for_shader(_SHADER_FLAT, "LINES", {"pos": line_pos})
+        if _PROBE_POINTS:
+            pts_pos = [p for p, _c in _PROBE_POINTS]
+            pts_col = [c for _p, c in _PROBE_POINTS]
+            _BATCH_PTS = batch_for_shader(_SHADER_SMOOTH, "POINTS", {"pos": pts_pos, "color": pts_col})
+    except Exception:
+        _BATCH_RAYS = None
+        _BATCH_PTS = None
+
+
+def _draw_probe_overlay():
+    if _BATCH_RAYS is None and _BATCH_PTS is None:
+        return
+    try:
+        gpu.state.blend_set("ALPHA")
+        gpu.state.depth_test_set("LESS_EQUAL")
+        gpu.state.depth_mask_set(False)
+        if _BATCH_RAYS is not None and _SHADER_FLAT is not None:
+            gpu.state.line_width_set(1.5)
+            _SHADER_FLAT.bind()
+            _SHADER_FLAT.uniform_float("color", (0.15, 0.95, 0.80, 0.45))
+            _BATCH_RAYS.draw(_SHADER_FLAT)
+        if _BATCH_PTS is not None and _SHADER_SMOOTH is not None:
+            gpu.state.point_size_set(7.0)
+            _SHADER_SMOOTH.bind()
+            _BATCH_PTS.draw(_SHADER_SMOOTH)
+        gpu.state.depth_mask_set(True)
+        gpu.state.blend_set("NONE")
+    except Exception:
+        pass
+
+
+def _ensure_probe_draw_handler():
+    global _DRAW_HANDLE
+    if bpy.app.background or _DRAW_HANDLE is not None:
+        return
+    try:
+        _DRAW_HANDLE = bpy.types.SpaceView3D.draw_handler_add(
+            _draw_probe_overlay, (), "WINDOW", "POST_VIEW"
+        )
+    except Exception:
+        _DRAW_HANDLE = None
+
+
+def _remove_probe_draw_handler():
+    global _DRAW_HANDLE, _BATCH_RAYS, _BATCH_PTS
+    if _DRAW_HANDLE is not None:
+        try:
+            bpy.types.SpaceView3D.draw_handler_remove(_DRAW_HANDLE, "WINDOW")
+        except Exception:
+            pass
+        _DRAW_HANDLE = None
+    _BATCH_RAYS = None
+    _BATCH_PTS = None
 
 
 def _collect_world_solids_and_sky(scene):
@@ -184,8 +272,8 @@ def _find_main_skybox_envelope(walls, sky_boxes):
     return ((_snap16(mn_x), _snap16(mn_y), _snap16(mn_z)), (_snap16(mx_x), _snap16(mx_y), _snap16(mx_z)))
 
 
-def _detect_ground_and_roof_z(walls, env_mn, env_mx):
-    """Find main playable street level (ground_z) and upper building roofline (roof_z)."""
+def _detect_ground_story_and_roof_z(walls, env_mn, env_mx):
+    """Detect ground_z, dominant story ceiling level (story1_z), and upper roofline (roof_z)."""
     z_area = {}
     for w in walls:
         sx, sy, sz = w["sz"]
@@ -207,7 +295,17 @@ def _detect_ground_and_roof_z(walls, env_mn, env_mx):
 
     if roof_z < ground_z + 192.0:
         roof_z = min(env_mx[2] - 32.0, ground_z + 256.0)
-    return ground_z, roof_z
+
+    # Find dominant intermediate story ceiling (between ground_z+96 and roof_z-96) for multi-level detail
+    story_hist = {}
+    for w in walls:
+        sx, sy, sz = w["sz"]
+        if 160.0 <= sx <= 2048.0 and 160.0 <= sy <= 2048.0 and sz <= 48.0:
+            zb = _snap16(w["mn"][2])
+            if ground_z + 96.0 <= zb <= roof_z - 96.0:
+                story_hist[zb] = story_hist.get(zb, 0.0) + sx * sy
+    story1_z = max(story_hist.items(), key=lambda kv: kv[1])[0] if story_hist else None
+    return ground_z, story1_z, roof_z
 
 
 def _ensure_autohints_visgroup(scene):
@@ -247,11 +345,272 @@ def _create_hint_skip_box(context, mn, mx, hint_normal: Vector, name: str):
     return obj
 
 
+def _ray_hits_wall_2d(ox, oy, tx, ty, walls_xy, ignore_end_tol=24.0):
+    """Return True if segment (ox, oy) -> (tx, ty) hits any structural wall AABB before reaching target."""
+    dx = tx - ox
+    dy = ty - oy
+    seg_len = math.hypot(dx, dy)
+    if seg_len < 1e-4:
+        return False
+    ux, uy = dx / seg_len, dy / seg_len
+    max_t = max(0.0, seg_len - ignore_end_tol)
+    inv_x = (1.0 / ux) if abs(ux) > 1e-8 else None
+    inv_y = (1.0 / uy) if abs(uy) > 1e-8 else None
+
+    for wx0, wy0, wx1, wy1 in walls_xy:
+        if inv_x is not None:
+            t1 = (wx0 - ox) * inv_x
+            t2 = (wx1 - ox) * inv_x
+            tx0, tx1 = (t1, t2) if t1 <= t2 else (t2, t1)
+        else:
+            if ox < wx0 or ox > wx1:
+                continue
+            tx0, tx1 = -1e18, 1e18
+        if inv_y is not None:
+            t1 = (wy0 - oy) * inv_y
+            t2 = (wy1 - oy) * inv_y
+            ty0, ty1 = (t1, t2) if t1 <= t2 else (t2, t1)
+        else:
+            if oy < wy0 or oy > wy1:
+                continue
+            ty0, ty1 = -1e18, 1e18
+        t_enter = max(tx0, ty0)
+        t_exit = min(tx1, ty1)
+        if t_exit >= max(8.0, t_enter) and 8.0 <= t_enter < max_t:
+            return True
+    return False
+
+
+# ==============================================================================
+# PART 1: INTERIOR ROOM DETECTION & VISIBILITY-PROBE PARTITIONING
+# ==============================================================================
+def _detect_interior_rooms(walls, ground_z, roof_z, max_rooms: int = 16):
+    """Detect real enclosed interior rooms on ALL floors from ceiling slabs + floor slabs + walls."""
+    # Candidate room ceilings: medium horizontal slabs above ground_z
+    ceil_slabs = [
+        w for w in walls
+        if 224.0 <= w["sz"][0] <= 2048.0 and 224.0 <= w["sz"][1] <= 2048.0 and w["sz"][2] <= 48.0
+        and ground_z + 96.0 <= w["mn"][2] <= roof_z + 64.0
+    ]
+    floor_slabs = [
+        w for w in walls
+        if w["sz"][0] >= 160.0 and w["sz"][1] >= 160.0 and w["sz"][2] <= 64.0
+        and ground_z - 32.0 <= w["mx"][2] <= roof_z
+    ]
+
+    rooms = []
+    for cs in ceil_slabs:
+        rx0, ry0 = _snap16(cs["mn"][0]), _snap16(cs["mn"][1])
+        rx1, ry1 = _snap16(cs["mx"][0]), _snap16(cs["mx"][1])
+        rz1 = _snap16(cs["mn"][2])
+        cx, cy = (rx0 + rx1) * 0.5, (ry0 + ry1) * 0.5
+
+        # Find closest floor slab directly beneath this ceiling (96..256 HU below)
+        best_fz = None
+        for fs in floor_slabs:
+            if fs["mn"][0] <= cx <= fs["mx"][0] and fs["mn"][1] <= cy <= fs["mx"][1]:
+                fz = _snap16(fs["mx"][2])
+                if 96.0 <= rz1 - fz <= 256.0:
+                    if best_fz is None or fz > best_fz:
+                        best_fz = fz
+        if best_fz is None:
+            continue
+        rz0 = best_fz
+
+        # Verify at least 2 perimeter walls enclose this room band [rz0..rz1]
+        perim_hits = 0
+        has_n = has_s = has_e = has_w = False
+        for w in walls:
+            if w["sz"][2] < 64.0 or w["mx"][2] <= rz0 + 32.0 or w["mn"][2] >= rz1 - 16.0:
+                continue
+            if w["mx"][1] >= ry0 and w["mn"][1] <= ry1:
+                if abs(w["mn"][0] - rx0) <= 32.0 or abs(w["mx"][0] - rx0) <= 32.0:
+                    has_w = True
+                if abs(w["mn"][0] - rx1) <= 32.0 or abs(w["mx"][0] - rx1) <= 32.0:
+                    has_e = True
+            if w["mx"][0] >= rx0 and w["mn"][0] <= rx1:
+                if abs(w["mn"][1] - ry0) <= 32.0 or abs(w["mx"][1] - ry0) <= 32.0:
+                    has_s = True
+                if abs(w["mn"][1] - ry1) <= 32.0 or abs(w["mx"][1] - ry1) <= 32.0:
+                    has_n = True
+        perim_hits = int(has_n) + int(has_s) + int(has_e) + int(has_w)
+        if perim_hits < 2:
+            continue
+
+        # Deduplicate overlapping rooms on the same floor
+        dup = False
+        for r in rooms:
+            if abs(r["z0"] - rz0) <= 32.0 and abs(r["z1"] - rz1) <= 32.0:
+                ix = max(0.0, min(r["x1"], rx1) - max(r["x0"], rx0))
+                iy = max(0.0, min(r["y1"], ry1) - max(r["y0"], ry0))
+                if ix * iy > 0.35 * min((r["x1"] - r["x0"]) * (r["y1"] - r["y0"]), (rx1 - rx0) * (ry1 - ry0)):
+                    dup = True
+                    break
+        if not dup:
+            rooms.append({
+                "x0": rx0 + 16.0, "y0": ry0 + 16.0,
+                "x1": rx1 - 16.0, "y1": ry1 - 16.0,
+                "z0": rz0, "z1": rz1,
+                "area": (rx1 - rx0) * (ry1 - ry0),
+            })
+
+    rooms.sort(key=lambda r: r["area"], reverse=True)
+    return rooms[:max_rooms]
+
+
+def _partition_room_by_visibility_probes(room, walls, probes_per_axis: int = 5):
+    """Place an N-point grid of observer probes inside `room`, cast rays toward all room
+    openings (doors/windows) + external sightlines, compute each probe's Visibility Signature,
+    and return 1–2 optimal HINT/SKIP cut planes dividing the room into 2–3 visibility zones!"""
+    x0, y0, x1, y1 = room["x0"], room["y0"], room["x1"], room["y1"]
+    z0, z1 = room["z0"], room["z1"]
+    rw, rh = x1 - x0, y1 - y0
+    if rw < 192.0 and rh < 192.0:
+        return [], [], []
+
+    eye_z = z0 + min(64.0, (z1 - z0) * 0.5)
+
+    # Collect structural walls intersecting eye_z near this room (for fast accurate raycasting)
+    pad = 256.0
+    local_walls = [
+        (w["mn"][0], w["mn"][1], w["mx"][0], w["mx"][1])
+        for w in walls
+        if (w["mn"][2] <= eye_z <= w["mx"][2] and w["sz"][2] >= 48.0 and
+            w["mx"][0] >= x0 - pad and w["mn"][0] <= x1 + pad and
+            w["mx"][1] >= y0 - pad and w["mn"][1] <= y1 + pad)
+    ]
+
+    # 1. Detect openings ("дырки": doors & windows) around the 4 perimeter walls of the room
+    #    by sampling perimeter points every 48 HU and checking if a short ray outward passes through open space!
+    openings = []  # list of (ox, oy, out_tx, out_ty)
+    step = 48.0
+    # South & North walls
+    nx_samples = max(2, int(rw // step))
+    for i in range(1, nx_samples):
+        sx = x0 + rw * (i / nx_samples)
+        # South edge (y0 -> y0 - 160)
+        if not _ray_hits_wall_2d(sx, y0 + 24.0, sx, y0 - 160.0, local_walls, ignore_end_tol=8.0):
+            openings.append((sx, y0, sx, y0 - 224.0))
+        # North edge (y1 -> y1 + 160)
+        if not _ray_hits_wall_2d(sx, y1 - 24.0, sx, y1 + 160.0, local_walls, ignore_end_tol=8.0):
+            openings.append((sx, y1, sx, y1 + 224.0))
+    # West & East walls
+    ny_samples = max(2, int(rh // step))
+    for j in range(1, ny_samples):
+        sy = y0 + rh * (j / ny_samples)
+        if not _ray_hits_wall_2d(x0 + 24.0, sy, x0 - 160.0, sy, local_walls, ignore_end_tol=8.0):
+            openings.append((x0, sy, x0 - 224.0, sy))
+        if not _ray_hits_wall_2d(x1 - 24.0, sy, x1 + 160.0, sy, local_walls, ignore_end_tol=8.0):
+            openings.append((x1, sy, x1 + 224.0, sy))
+
+    # Cluster nearby opening samples into distinct door/window centers (min 96 HU apart)
+    distinct_openings = []
+    for op in openings:
+        if not any(math.hypot(op[0] - ex[0], op[1] - ex[1]) < 96.0 for ex in distinct_openings):
+            distinct_openings.append(op)
+    if not distinct_openings:
+        return [], [], []
+
+    # 2. Place N = nx * ny visibility probes inside the room
+    nx = max(3, min(probes_per_axis, int(rw // 80.0)))
+    ny = max(3, min(probes_per_axis, int(rh // 80.0)))
+    px_coords = [x0 + rw * ((i + 0.5) / nx) for i in range(nx)]
+    py_coords = [y0 + rh * ((j + 0.5) / ny) for j in range(ny)]
+
+    # For each probe, compute its Visibility Signature (bitmask of visible openings & external angle targets!)
+    # Each opening generates 3 external sightline targets (left-angled, straight, right-angled) so we capture
+    # WHICH angle outside the window/door is visible from each point in the room!
+    targets = []  # list of (tx, ty, op_x, op_y)
+    for ox, oy, out_tx, out_ty in distinct_openings[:10]:
+        dx, dy = out_tx - ox, out_ty - oy
+        # Left, Center, Right targets outside the opening
+        targets.append((out_tx, out_ty, ox, oy))
+        targets.append((out_tx - dy * 0.65, out_ty + dx * 0.65, ox, oy))
+        targets.append((out_tx + dy * 0.65, out_ty - dx * 0.65, ox, oy))
+
+    sigs = [[0] * nx for _ in range(ny)]
+    vis_rays = []
+    for j, py in enumerate(py_coords):
+        for i, px in enumerate(px_coords):
+            mask = 0
+            for t_idx, (tx, ty, ox, oy) in enumerate(targets):
+                if not _ray_hits_wall_2d(px, py, tx, ty, local_walls, ignore_end_tol=16.0):
+                    mask |= (1 << t_idx)
+                    if t_idx % 3 == 0:
+                        vis_rays.append(((px, py, eye_z), (ox, oy, eye_z)))
+            sigs[j][i] = mask
+
+    # 3. Find the 1 or 2 best split planes (dividing the room into 2 or 3 visibility zones!)
+    #    Score every candidate split between adjacent probe columns (X) or rows (Y) by how many
+    #    visibility signature bits differ across the boundary (Hamming distance!).
+    def _best_splits_along(axis: int):
+        # axis=0 -> split X between col i and i+1; axis=1 -> split Y between row j and j+1
+        cands = []
+        if axis == 0 and rw >= 224.0:
+            for i in range(nx - 1):
+                diff = 0
+                for j in range(ny):
+                    diff += bin(sigs[j][i] ^ sigs[j][i + 1]).count("1")
+                coord = _snap16((px_coords[i] + px_coords[i + 1]) * 0.5)
+                if x0 + 64.0 <= coord <= x1 - 64.0 and diff > 0:
+                    cands.append((diff, 0, coord))
+        elif axis == 1 and rh >= 224.0:
+            for j in range(ny - 1):
+                diff = 0
+                for i in range(nx):
+                    diff += bin(sigs[j][i] ^ sigs[j + 1][i]).count("1")
+                coord = _snap16((py_coords[j] + py_coords[j + 1]) * 0.5)
+                if y0 + 64.0 <= coord <= y1 - 64.0 and diff > 0:
+                    cands.append((diff, 1, coord))
+        cands.sort(key=lambda c: c[0], reverse=True)
+        return cands
+
+    # Prefer dividing along the longer room axis into 2 or 3 zones (up to 2 cuts -> 3 zones!)
+    long_axis = 0 if rw >= rh else 1
+    short_axis = 1 - long_axis
+    long_cands = _best_splits_along(long_axis)
+    short_cands = _best_splits_along(short_axis)
+
+    chosen_cuts = []  # list of (axis, coord)
+    # Pick up to 2 well-spaced cuts along the primary axis (splits room into 3 visibility zones!)
+    for _diff, ax, coord in long_cands:
+        if len(chosen_cuts) >= 2:
+            break
+        if all(abs(coord - ex_c) >= 128.0 for _a, ex_c in chosen_cuts):
+            chosen_cuts.append((ax, coord))
+    # If room is wide enough in both directions and only 1 cut was found, add 1 perpendicular cut
+    if len(chosen_cuts) < 2 and short_cands and min(rw, rh) >= 256.0:
+        chosen_cuts.append((short_cands[0][1], short_cands[0][2]))
+
+    # Build probe overlay points colored by which visibility zone they fell into
+    probe_pts = []
+    for j, py in enumerate(py_coords):
+        for i, px in enumerate(px_coords):
+            zone_id = 0
+            for idx, (ax, c) in enumerate(chosen_cuts):
+                val = px if ax == 0 else py
+                if val > c:
+                    zone_id += (1 << idx)
+            col = _ZONE_PALETTE[zone_id % len(_ZONE_PALETTE)]
+            probe_pts.append(((px, py, eye_z), col))
+
+    # Build exact wall-to-wall, floor-to-ceiling room HINT/SKIP specs
+    room_cuts = []
+    for ax, coord in chosen_cuts:
+        if ax == 0:
+            room_cuts.append(((coord - 4.0, y0, z0), (coord + 4.0, y1, z1), Vector((1.0, 0.0, 0.0))))
+        else:
+            room_cuts.append(((x0, coord - 4.0, z0), (x1, coord + 4.0, z1), Vector((0.0, 1.0, 0.0))))
+
+    return room_cuts, probe_pts, vis_rays
+
+
+# ==============================================================================
+# PART 2: WALL-CLIPPED STREET BSP & MULTI-LEVEL DETAIL LAYERS
+# ==============================================================================
 def _subtract_blocked_intervals(span_lo: float, span_hi: float, blocked):
-    """Subtract solid building intervals from [span_lo, span_hi] -> return ONLY open street segments."""
     if not blocked:
         return [(span_lo, span_hi)]
-    # Merge overlapping/adjacent blocked intervals
     blocked.sort(key=lambda iv: iv[0])
     merged = [list(blocked[0])]
     for b0, b1 in blocked[1:]:
@@ -259,7 +618,6 @@ def _subtract_blocked_intervals(span_lo: float, span_hi: float, blocked):
             merged[-1][1] = max(merged[-1][1], b1)
         else:
             merged.append([b0, b1])
-
     open_segs = []
     cur = span_lo
     for b0, b1 in merged:
@@ -275,34 +633,24 @@ def _subtract_blocked_intervals(span_lo: float, span_hi: float, blocked):
 
 def _clip_split_plane_to_open_streets(axis: int, coord: float, span_lo: float, span_hi: float,
                                       vis_walls, min_seg_len: float = 192.0):
-    """Clip a BSP split plane against solid structural walls so hints NEVER slice through buildings!
-    Returns open wall-to-wall street segments [(a0, a1), ...]."""
     other = 1 - axis
     blocked = []
     for w in vis_walls:
-        # Any structural wall intersecting the split slab [coord - 12 .. coord + 12] blocks that segment
         if w["mn"][axis] < coord + 12.0 and w["mx"][axis] > coord - 12.0:
             b0 = max(span_lo, w["mn"][other])
             b1 = min(span_hi, w["mx"][other])
             if b1 > b0:
                 blocked.append((b0, b1))
-
     raw_segs = _subtract_blocked_intervals(span_lo, span_hi, blocked)
-    return [
-        (_snap16(a0), _snap16(a1))
-        for a0, a1 in raw_segs
-        if _snap16(a1) - _snap16(a0) >= min_seg_len
-    ]
+    return [(_snap16(a0), _snap16(a1)) for a0, a1 in raw_segs if _snap16(a1) - _snap16(a0) >= min_seg_len]
 
 
 def _select_best_bsp_split(region, region_walls, min_leaf_size: float):
-    """Modified original vbsp::SelectSplitSide for a 2D BSP region (x0, y0, x1, y1)."""
     x0, y0, x1, y1 = region
     rw = x1 - x0
     rh = y1 - y0
     if rw < min_leaf_size * 1.4 and rh < min_leaf_size * 1.4:
         return None
-
     axes_to_try = []
     if rw >= min_leaf_size * 1.4:
         axes_to_try.append(0)
@@ -319,50 +667,37 @@ def _select_best_bsp_split(region, region_walls, min_leaf_size: float):
         c_max = hi - margin
         if c_min >= c_max:
             continue
-
         aspect_boost = 1.35 if ((axis == 0 and rw >= rh) or (axis == 1 and rh >= rw)) else 0.85
-
         plane_wall_area = {}
         for w in region_walls:
             sx, sy, sz = w["sz"]
-            if axis == 0:
-                if sy >= 96.0:
-                    for cx in (w["mn"][0], w["mx"][0]):
-                        c = _snap16(cx)
-                        if c_min <= c <= c_max:
-                            overlap = max(0.0, min(w["mx"][1], y1) - max(w["mn"][1], y0))
-                            if overlap >= 64.0:
-                                plane_wall_area[c] = plane_wall_area.get(c, 0.0) + overlap * sz
-            else:
-                if sx >= 96.0:
-                    for cy in (w["mn"][1], w["mx"][1]):
-                        c = _snap16(cy)
-                        if c_min <= c <= c_max:
-                            overlap = max(0.0, min(w["mx"][0], x1) - max(w["mn"][0], x0))
-                            if overlap >= 64.0:
-                                plane_wall_area[c] = plane_wall_area.get(c, 0.0) + overlap * sz
+            if axis == 0 and sy >= 96.0:
+                for cx in (w["mn"][0], w["mx"][0]):
+                    c = _snap16(cx)
+                    if c_min <= c <= c_max:
+                        ov = max(0.0, min(w["mx"][1], y1) - max(w["mn"][1], y0))
+                        if ov >= 64.0:
+                            plane_wall_area[c] = plane_wall_area.get(c, 0.0) + ov * sz
+            elif axis == 1 and sx >= 96.0:
+                for cy in (w["mn"][1], w["mx"][1]):
+                    c = _snap16(cy)
+                    if c_min <= c <= c_max:
+                        ov = max(0.0, min(w["mx"][0], x1) - max(w["mn"][0], x0))
+                        if ov >= 64.0:
+                            plane_wall_area[c] = plane_wall_area.get(c, 0.0) + ov * sz
 
-        top_planes = sorted(plane_wall_area.items(), key=lambda kv: kv[1], reverse=True)[:24]
-        for coord, aligned_area in top_planes:
+        for coord, aligned_area in sorted(plane_wall_area.items(), key=lambda kv: kv[1], reverse=True)[:24]:
             ratio = (coord - lo) / span
             balance = 1.0 - abs(0.5 - ratio) * 1.4
             if balance <= 0.15:
                 continue
-
-            cuts = 0
-            for w in region_walls:
-                w_lo = w["mn"][axis]
-                w_hi = w["mx"][axis]
-                if w_lo < coord - 16.0 and w_hi > coord + 16.0:
-                    cuts += 1
-
+            cuts = sum(1 for w in region_walls if w["mn"][axis] < coord - 16.0 and w["mx"][axis] > coord + 16.0)
             score = aligned_area * balance * aspect_boost - (cuts * 18000.0)
             if best is None or score > best[0]:
                 best = (score, axis, coord)
 
     if best is not None and best[0] > 0.0:
         return (best[1], best[2])
-
     long_axis = 0 if rw >= rh else 1
     long_span = rw if long_axis == 0 else rh
     if long_span >= max(2048.0, min_leaf_size * 2.2):
@@ -374,99 +709,30 @@ def _select_best_bsp_split(region, region_walls, min_leaf_size: float):
     return None
 
 
-def _detect_flush_passage_seals(vis_walls, env_mn, env_mx, ground_z, roof_z, max_seals: int = 10):
-    """Detect real wide passages / archways / entrances (96..320 HU) and build flush wall-to-wall
-    HINT/SKIP seals strictly INSIDE the opening (never sticking out into open space!)."""
-    seals = []  # (score, mn, mx, nvec, cx, cy)
-
-    x_groups = {}
-    y_groups = {}
-    for w in vis_walls:
-        sx, sy, sz = w["sz"]
-        if sz < 96.0 or w["mn"][2] > ground_z + 48.0:
-            continue  # Skip upper-floor windows — only ground-level passages/archways/entrances!
-        if sx <= 48.0 and sy >= 64.0:
-            px = round(((w["mn"][0] + w["mx"][0]) * 0.5) / 16.0) * 16.0
-            x_groups.setdefault(px, []).append(w)
-        elif sy <= 48.0 and sx >= 64.0:
-            py = round(((w["mn"][1] + w["mx"][1]) * 0.5) / 16.0) * 16.0
-            y_groups.setdefault(py, []).append(w)
-
-    for px, grp in x_groups.items():
-        grp.sort(key=lambda w: w["mn"][1])
-        for i in range(len(grp) - 1):
-            w1, w2 = grp[i], grp[i + 1]
-            gap = w2["mn"][1] - w1["mx"][1]
-            if not (96.0 <= gap <= 320.0):
-                continue
-            z0 = ground_z
-            z1 = min(roof_z, max(w1["mx"][2], w2["mx"][2]))
-            if z1 - z0 < 96.0:
-                continue
-            y0 = _snap16(w1["mx"][1])
-            y1 = _snap16(w2["mn"][1])
-            if y1 - y0 < 80.0:
-                continue
-            seals.append((
-                (y1 - y0) * (z1 - z0),
-                (px - 8.0, y0, z0),
-                (px + 8.0, y1, z1),
-                Vector((1.0, 0.0, 0.0)),
-                px, (y0 + y1) * 0.5,
-            ))
-
-    for py, grp in y_groups.items():
-        grp.sort(key=lambda w: w["mn"][0])
-        for i in range(len(grp) - 1):
-            w1, w2 = grp[i], grp[i + 1]
-            gap = w2["mn"][0] - w1["mx"][0]
-            if not (96.0 <= gap <= 320.0):
-                continue
-            z0 = ground_z
-            z1 = min(roof_z, max(w1["mx"][2], w2["mx"][2]))
-            if z1 - z0 < 96.0:
-                continue
-            x0 = _snap16(w1["mx"][0])
-            x1 = _snap16(w2["mn"][0])
-            if x1 - x0 < 80.0:
-                continue
-            seals.append((
-                (x1 - x0) * (z1 - z0),
-                (x0, py - 8.0, z0),
-                (x1, py + 8.0, z1),
-                Vector((0.0, 1.0, 0.0)),
-                (x0 + x1) * 0.5, py,
-            ))
-
-    seals.sort(key=lambda s: s[0], reverse=True)
-    chosen = []
-    for s in seals:
-        if len(chosen) >= max_seals:
-            break
-        if any(math.hypot(s[4] - ex[4], s[5] - ex[5]) < 448.0 for ex in chosen):
-            continue
-        chosen.append(s)
-    return chosen
-
-
-def generate_smart_auto_hints(context, max_hints: int = 32, min_leaf_size: float = 1024.0,
-                              do_roofline: bool = True, do_passages: bool = True,
-                              max_passages: int = 10, clear_previous: bool = True, **_kwargs) -> dict:
-    """Clean Source Engine Wall-Clipped BSP + Flush Passage Seal HINT/SKIP optimizer."""
+def generate_smart_auto_hints(context, max_rooms: int = 12, probes_per_axis: int = 5,
+                              street_budget: int = 20, min_leaf_size: float = 1024.0,
+                              do_rooms: bool = True, do_multi_level: bool = True,
+                              do_streets: bool = True, show_probes: bool = True,
+                              clear_previous: bool = True, **_kwargs) -> dict:
+    """Visibility-Probe Room Partitioning + Multi-Level Inter-Building Detail + Wall-Clipped Streets."""
+    global _PROBE_POINTS, _PROBE_RAYS
     if sc is None:
-        return {"total": 0, "roofline": 0, "street_cuts": 0, "passages": 0}
+        return {"total": 0, "rooms": 0, "room_cuts": 0, "levels": 0, "street_cuts": 0}
 
     scene = context.scene
     if clear_previous:
         for obj in list(scene.objects):
             if obj.get("source_auto_hint", False):
                 bpy.data.objects.remove(obj, do_unlink=True)
+        _PROBE_POINTS = []
+        _PROBE_RAYS = []
+        _rebuild_probe_overlay()
         context.view_layer.update()
 
     all_walls, sky_boxes = _collect_world_solids_and_sky(scene)
     env = _find_main_skybox_envelope(all_walls, sky_boxes)
     if not all_walls or env is None:
-        return {"total": 0, "roofline": 0, "street_cuts": 0, "passages": 0}
+        return {"total": 0, "rooms": 0, "room_cuts": 0, "levels": 0, "street_cuts": 0}
 
     env_mn, env_mx = env
     walls = [
@@ -476,99 +742,112 @@ def generate_smart_auto_hints(context, max_hints: int = 32, min_leaf_size: float
             w["mx"][2] > env_mn[2] - 1024.0 and w["mn"][2] < env_mx[2] + 64.0)
     ]
     if not walls:
-        return {"total": 0, "roofline": 0, "street_cuts": 0, "passages": 0}
+        return {"total": 0, "rooms": 0, "room_cuts": 0, "levels": 0, "street_cuts": 0}
 
-    ground_z, roof_z = _detect_ground_and_roof_z(walls, env_mn, env_mx)
+    ground_z, story1_z, roof_z = _detect_ground_story_and_roof_z(walls, env_mn, env_mx)
     vis_walls = [
         w for w in walls
         if w["sz"][2] >= 128.0 and w["mx"][2] >= ground_z + 128.0 and w["mn"][2] <= roof_z - 48.0
     ]
 
-    counts = {"total": 0, "roofline": 0, "street_cuts": 0, "passages": 0}
+    counts = {"total": 0, "rooms": 0, "room_cuts": 0, "levels": 0, "street_cuts": 0}
     _ensure_autohints_visgroup(scene)
 
-    # 1. Level-0 Horizontal Roofline Hint Block (clean skybox ceiling cut above roofs)
-    if do_roofline and max_hints >= 1:
+    # 1. MULTI-LEVEL INTER-BUILDING DETAIL LAYERS (Roofline + 1st-Story Street Cutoff)
+    if do_multi_level:
+        # Upper roofline horizontal hint (seals open sky above buildings)
         _create_hint_skip_box(
             context,
             (env_mn[0], env_mn[1], roof_z),
             (env_mx[0], env_mx[1], roof_z + 32.0),
             Vector((0.0, 0.0, -1.0)),
-            "autohint_roofline_skybox",
+            "autohint_level_roofline",
         )
-        counts["roofline"] = 1
-        counts["total"] = 1
+        counts["levels"] += 1
+        counts["total"] += 1
 
-    # 2. Priority-Queue BSP Splitting with Wall-Interval Subtraction (NEVER cuts through buildings!)
-    root_region = (env_mn[0], env_mn[1], env_mx[0], env_mx[1])
-    root_area = (env_mx[0] - env_mn[0]) * (env_mx[1] - env_mn[1])
-    heap = [(-root_area, 0, root_region)]
-    tie = 1
-    street_budget = max(0, max_hints - counts["total"] - (max_passages if do_passages else 0))
-
-    while heap and counts["street_cuts"] < street_budget:
-        _neg_area, _t, region = heapq.heappop(heap)
-        x0, y0, x1, y1 = region
-
-        reg_walls = [
-            w for w in vis_walls
-            if w["mx"][0] > x0 and w["mn"][0] < x1 and w["mx"][1] > y0 and w["mn"][1] < y1
-        ]
-        split = _select_best_bsp_split(region, reg_walls, min_leaf_size)
-        if split is None:
-            continue
-
-        axis, coord = split
-        span_lo = y0 if axis == 0 else x0
-        span_hi = y1 if axis == 0 else x1
-
-        # Subtract solid buildings along this split plane -> ONLY wall-to-wall open street segments!
-        open_segs = _clip_split_plane_to_open_streets(axis, coord, span_lo, span_hi, vis_walls, min_seg_len=192.0)
-        for a0, a1 in open_segs:
-            if counts["street_cuts"] >= street_budget:
-                break
-            if axis == 0:
-                mn = (coord - 8.0, a0, ground_z)
-                mx = (coord + 8.0, a1, roof_z)
-                nvec = Vector((1.0, 0.0, 0.0))
-            else:
-                mn = (a0, coord - 8.0, ground_z)
-                mx = (a1, coord + 8.0, roof_z)
-                nvec = Vector((0.0, 1.0, 0.0))
-            counts["street_cuts"] += 1
-            counts["total"] += 1
+        # Ground-story horizontal detail level between buildings (isolates 1st floor street from upper floors!)
+        if story1_z is not None and ground_z + 96.0 <= story1_z <= roof_z - 96.0:
             _create_hint_skip_box(
-                context, mn, mx, nvec,
-                f"autohint_street_{'X' if axis == 0 else 'Y'}_{counts['street_cuts']}",
+                context,
+                (env_mn[0], env_mn[1], story1_z),
+                (env_mx[0], env_mx[1], story1_z + 16.0),
+                Vector((0.0, 0.0, -1.0)),
+                "autohint_level_story1",
             )
-
-        if axis == 0:
-            left_reg = (x0, y0, coord, y1)
-            right_reg = (coord, y0, x1, y1)
-        else:
-            left_reg = (x0, y0, x1, coord)
-            right_reg = (x0, coord, x1, y1)
-
-        for child in (left_reg, right_reg):
-            cw = child[2] - child[0]
-            ch = child[3] - child[1]
-            if cw >= min_leaf_size * 1.4 or ch >= min_leaf_size * 1.4:
-                heapq.heappush(heap, (-(cw * ch), tie, child))
-                tie += 1
-
-    # 3. Flush Ground-Level Passage / Archway Seals (strictly inside openings, wall-to-wall!)
-    if do_passages and max_passages > 0 and counts["total"] < max_hints:
-        seals = _detect_flush_passage_seals(
-            vis_walls, env_mn, env_mx, ground_z, roof_z,
-            max_seals=min(max_passages, max_hints - counts["total"]),
-        )
-        for _sc, mn, mx, nvec, _cx, _cy in seals:
-            counts["passages"] += 1
+            counts["levels"] += 1
             counts["total"] += 1
-            _create_hint_skip_box(
-                context, mn, mx, nvec,
-                f"autohint_passage_{counts['passages']}",
+
+    # 2. INTERIOR ROOM DETECTION & VISIBILITY-PROBE PARTITIONING (splits rooms into 2–3 visibility zones!)
+    all_probe_pts = []
+    all_probe_rays = []
+    if do_rooms and max_rooms > 0:
+        rooms = _detect_interior_rooms(walls, ground_z, roof_z, max_rooms=max_rooms)
+        for r_idx, room in enumerate(rooms):
+            cuts, p_pts, p_rays = _partition_room_by_visibility_probes(
+                room, walls, probes_per_axis=probes_per_axis
             )
+            if cuts:
+                counts["rooms"] += 1
+                all_probe_pts.extend(p_pts)
+                all_probe_rays.extend(p_rays)
+                for c_idx, (mn, mx, nvec) in enumerate(cuts):
+                    counts["room_cuts"] += 1
+                    counts["total"] += 1
+                    _create_hint_skip_box(
+                        context, mn, mx, nvec,
+                        f"autohint_room_{counts['rooms']}_cut_{c_idx + 1}",
+                    )
+
+    if show_probes and (all_probe_pts or all_probe_rays):
+        _PROBE_POINTS = all_probe_pts
+        _PROBE_RAYS = all_probe_rays
+        _ensure_probe_draw_handler()
+        _rebuild_probe_overlay()
+
+    # 3. WALL-CLIPPED STREET BSP PARTITIONING (strictly wall-to-wall between buildings!)
+    if do_streets and street_budget > 0:
+        root_region = (env_mn[0], env_mn[1], env_mx[0], env_mx[1])
+        root_area = (env_mx[0] - env_mn[0]) * (env_mx[1] - env_mn[1])
+        heap = [(-root_area, 0, root_region)]
+        tie = 1
+        while heap and counts["street_cuts"] < street_budget:
+            _neg_area, _t, region = heapq.heappop(heap)
+            x0, y0, x1, y1 = region
+            reg_walls = [
+                w for w in vis_walls
+                if w["mx"][0] > x0 and w["mn"][0] < x1 and w["mx"][1] > y0 and w["mn"][1] < y1
+            ]
+            split = _select_best_bsp_split(region, reg_walls, min_leaf_size)
+            if split is None:
+                continue
+            axis, coord = split
+            span_lo = y0 if axis == 0 else x0
+            span_hi = y1 if axis == 0 else x1
+            open_segs = _clip_split_plane_to_open_streets(axis, coord, span_lo, span_hi, vis_walls, min_seg_len=192.0)
+            for a0, a1 in open_segs:
+                if counts["street_cuts"] >= street_budget:
+                    break
+                if axis == 0:
+                    mn = (coord - 8.0, a0, ground_z)
+                    mx = (coord + 8.0, a1, roof_z)
+                    nvec = Vector((1.0, 0.0, 0.0))
+                else:
+                    mn = (a0, coord - 8.0, ground_z)
+                    mx = (a1, coord + 8.0, roof_z)
+                    nvec = Vector((0.0, 1.0, 0.0))
+                counts["street_cuts"] += 1
+                counts["total"] += 1
+                _create_hint_skip_box(
+                    context, mn, mx, nvec,
+                    f"autohint_street_{'X' if axis == 0 else 'Y'}_{counts['street_cuts']}",
+                )
+            left_reg = (x0, y0, coord, y1) if axis == 0 else (x0, y0, x1, coord)
+            right_reg = (coord, y0, x1, y1) if axis == 0 else (x0, coord, x1, y1)
+            for child in (left_reg, right_reg):
+                if child[2] - child[0] >= min_leaf_size * 1.4 or child[3] - child[1] >= min_leaf_size * 1.4:
+                    heapq.heappush(heap, (-((child[2] - child[0]) * (child[3] - child[1])), tie, child))
+                    tie += 1
 
     from ..viewport import gpu_2d_renderer, gpu_3d_renderer
     gpu_2d_renderer.invalidate_2d_wire_cache()
@@ -581,73 +860,86 @@ def generate_smart_auto_hints(context, max_hints: int = 32, min_leaf_size: float
 
 
 class HAMMERPP_OT_smart_auto_hint(bpy.types.Operator):
-    """Clean Source Engine Wall-Clipped BSP Auto-Hint Optimizer (Valve VDC rules)."""
+    """Visibility-Probe Room & Multi-Level Auto-Hint Optimizer."""
     bl_idname = "hammerpp.smart_auto_hint"
-    bl_label = "Smart Auto-Hint Optimizer"
-    bl_description = "Place wall-to-wall Source Engine HINT/SKIP brushes (clipped cleanly against buildings, zero floating walls)"
+    bl_label = "Smart Auto-Hint Optimizer (Probes + Rooms + Levels)"
+    bl_description = "Partition interior rooms into 2–3 visibility zones via N observer probes + multi-level inter-building layers + wall-clipped street hints"
     bl_options = {"UNDO"}
 
-    max_hints: bpy.props.IntProperty(name="Max Hints Budget", default=36, min=2, max=96)
-    min_leaf_size: bpy.props.FloatProperty(name="Min Visleaf Sector (HU)", default=1024.0, min=384.0, max=4096.0)
-    do_roofline: bpy.props.BoolProperty(name="Roofline Horizontal Hint (Cut Skybox)", default=True)
-    do_passages: bpy.props.BoolProperty(name="Flush Passage / Archway Seals", default=True)
-    max_passages: bpy.props.IntProperty(name="Max Passage Seals", default=10, min=0, max=32)
+    do_rooms: bpy.props.BoolProperty(name="Interior Room Visibility-Probe Splits (2–3 zones/room)", default=True)
+    max_rooms: bpy.props.IntProperty(name="Max Interior Rooms", default=12, min=1, max=48)
+    probes_per_axis: bpy.props.IntProperty(name="Probes per Axis (NxN in each room)", default=5, min=3, max=8)
+    do_multi_level: bpy.props.BoolProperty(name="Multi-Level Detail Layers (1st Story + Roofline)", default=True)
+    do_streets: bpy.props.BoolProperty(name="Wall-Clipped Street BSP Cuts", default=True)
+    street_budget: bpy.props.IntProperty(name="Street Cuts Budget", default=20, min=0, max=64)
+    min_leaf_size: bpy.props.FloatProperty(name="Min Street Sector (HU)", default=1024.0, min=384.0, max=4096.0)
+    show_probes: bpy.props.BoolProperty(name="Show 3D Visibility Probes & Rays", default=True)
     clear_previous: bpy.props.BoolProperty(name="Replace Previous Auto-Hints", default=True)
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=430)
+        return context.window_manager.invoke_props_dialog(self, width=460)
 
     def draw(self, context):
         layout = self.layout
-        layout.label(text="Source Engine Auto-Hint (Wall-Clipped BSP):", icon="MOD_SOLIDIFY")
-        layout.prop(self, "do_roofline")
-        layout.prop(self, "max_hints")
-        layout.prop(self, "min_leaf_size")
+        layout.label(text="Visibility-Probe Room & Multi-Level Optimizer:", icon="MOD_SOLIDIFY")
+        layout.prop(self, "do_rooms")
+        if self.do_rooms:
+            box = layout.box()
+            box.prop(self, "max_rooms")
+            box.prop(self, "probes_per_axis")
+            box.prop(self, "show_probes")
         layout.separator()
-        layout.prop(self, "do_passages")
-        if self.do_passages:
-            layout.prop(self, "max_passages")
+        layout.prop(self, "do_multi_level")
+        layout.prop(self, "do_streets")
+        if self.do_streets:
+            box2 = layout.box()
+            box2.prop(self, "street_budget")
+            box2.prop(self, "min_leaf_size")
         layout.separator()
         layout.prop(self, "clear_previous")
-        box = layout.box()
-        box.label(text="Wall-to-wall ONLY (clipped against buildings):", icon="INFO")
-        box.label(text="1x TOOLSHINT + 5x TOOLSSKIP, never cuts through houses.")
 
     def execute(self, context):
         res = generate_smart_auto_hints(
             context,
-            max_hints=self.max_hints,
+            max_rooms=self.max_rooms,
+            probes_per_axis=self.probes_per_axis,
+            street_budget=self.street_budget,
             min_leaf_size=self.min_leaf_size,
-            do_roofline=self.do_roofline,
-            do_passages=self.do_passages,
-            max_passages=self.max_passages,
+            do_rooms=self.do_rooms,
+            do_multi_level=self.do_multi_level,
+            do_streets=self.do_streets,
+            show_probes=self.show_probes,
             clear_previous=self.clear_previous,
         )
         if res["total"] == 0:
-            self.report({"WARNING"}, "No suitable structural streets/passages found for Auto-Hints.")
+            self.report({"WARNING"}, "No suitable rooms/streets found for Auto-Hints.")
             return {"CANCELLED"}
         self.report(
             {"INFO"},
-            f"Placed {res['total']} wall-clipped HINT/SKIP brushes "
-            f"(roofline={res['roofline']}, wall-to-wall street cuts={res['street_cuts']}, "
-            f"passage seals={res['passages']}) in 'AutoHints'.",
+            f"Placed {res['total']} HINT/SKIP brushes: "
+            f"{res['rooms']} rooms ({res['room_cuts']} cuts), "
+            f"{res['levels']} multi-level layers, {res['street_cuts']} street cuts.",
         )
         return {"FINISHED"}
 
 
 class HAMMERPP_OT_clear_auto_hints(bpy.types.Operator):
-    """Remove all generated Smart Auto-Hint brushes."""
+    """Remove all generated Smart Auto-Hint brushes & 3D Visibility Probes."""
     bl_idname = "hammerpp.clear_auto_hints"
     bl_label = "Clear Auto-Hints"
-    bl_description = "Delete all generated Smart Auto-Hint (HINT/SKIP) brushes"
+    bl_description = "Delete all generated Smart Auto-Hint (HINT/SKIP) brushes and clear 3D probes"
     bl_options = {"UNDO"}
 
     def execute(self, context):
+        global _PROBE_POINTS, _PROBE_RAYS
         n = 0
         for obj in list(context.scene.objects):
             if obj.get("source_auto_hint", False):
                 bpy.data.objects.remove(obj, do_unlink=True)
                 n += 1
+        _PROBE_POINTS = []
+        _PROBE_RAYS = []
+        _rebuild_probe_overlay()
         context.view_layer.update()
         from ..viewport import gpu_2d_renderer, gpu_3d_renderer
         gpu_2d_renderer.invalidate_2d_wire_cache()
@@ -668,5 +960,6 @@ def register():
 
 
 def unregister():
+    _remove_probe_draw_handler()
     for cls in reversed(CLASSES):
         bpy.utils.unregister_class(cls)
