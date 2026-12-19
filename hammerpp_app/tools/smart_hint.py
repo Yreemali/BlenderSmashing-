@@ -45,14 +45,24 @@ _NON_STRUCTURAL_TOKENS = (
     "blocklight", "blockbullets", "ladder", "nodraw", "glass", "window",
 )
 
-# Pre-baked 3D overlay cache for Visibility Probes & Rays (0 per-frame allocations!)
-_PROBE_POINTS = []   # list of ((x, y, z), (r, g, b, a))
-_PROBE_RAYS = []     # list of ((x0, y0, z0), (x1, y1, z1))
+# Pre-baked 3D overlay cache for Hint Preview Planes + Visibility Probes & Rays (0 per-frame allocations!)
+_PREVIEW_HINT_PLANES = []  # list of (kind, (v0, v1, v2, v3))  kind in ("room", "level", "street")
+_LAST_HINT_PLAN = None     # cached dry-run plan for 1-click Apply Preview -> Create Brushes
+_PROBE_POINTS = []         # list of ((x, y, z), (r, g, b, a))
+_PROBE_RAYS = []           # list of ((x0, y0, z0), (x1, y1, z1))
 _DRAW_HANDLE = None
+_BATCH_FILL_BY_KIND = {}   # kind -> GPUBatch (TRIS)
+_BATCH_LINE_BY_KIND = {}   # kind -> GPUBatch (LINES)
 _BATCH_RAYS = None
 _BATCH_PTS = None
 _SHADER_FLAT = None
 _SHADER_SMOOTH = None
+
+_HINT_KIND_COLORS = {
+    "room":   ((1.00, 0.85, 0.15, 0.24), (1.00, 0.90, 0.20, 0.96)),  # Gold: interior room cuts
+    "level":  ((0.18, 0.72, 1.00, 0.10), (0.25, 0.82, 1.00, 0.75)),  # Sky-blue: multi-level horizontal layers
+    "street": ((0.15, 0.95, 0.45, 0.20), (0.20, 1.00, 0.50, 0.92)),  # Green: wall-to-wall street cuts
+}
 
 _ZONE_PALETTE = (
     (0.20, 0.95, 0.55, 0.95),  # Zone 0: green
@@ -67,17 +77,49 @@ def _snap16(v: float) -> float:
     return round(v / 16.0) * 16.0
 
 
+def _hint_spec_to_quad(mn, mx, nvec: Vector):
+    """Return the 4 world-space corners of the active TOOLSHINT cutting plane of a box spec."""
+    x0, y0, z0 = mn
+    x1, y1, z1 = mx
+    ax, ay, az = abs(nvec.x), abs(nvec.y), abs(nvec.z)
+    if az >= ax and az >= ay:
+        zc = z0 if nvec.z < 0.0 else z1
+        return ((x0, y0, zc), (x1, y0, zc), (x1, y1, zc), (x0, y1, zc))
+    if ax >= ay:
+        xc = (x0 + x1) * 0.5
+        return ((xc, y0, z0), (xc, y1, z0), (xc, y1, z1), (xc, y0, z1))
+    yc = (y0 + y1) * 0.5
+    return ((x0, yc, z0), (x1, yc, z0), (x1, yc, z1), (x0, yc, z1))
+
+
 def _rebuild_probe_overlay():
     global _BATCH_RAYS, _BATCH_PTS, _SHADER_FLAT, _SHADER_SMOOTH
+    global _BATCH_FILL_BY_KIND, _BATCH_LINE_BY_KIND
     _BATCH_RAYS = None
     _BATCH_PTS = None
-    if bpy.app.background or (not _PROBE_POINTS and not _PROBE_RAYS):
+    _BATCH_FILL_BY_KIND = {}
+    _BATCH_LINE_BY_KIND = {}
+    if bpy.app.background or (not _PREVIEW_HINT_PLANES and not _PROBE_POINTS and not _PROBE_RAYS):
         return
     try:
         if _SHADER_FLAT is None:
             _SHADER_FLAT = gpu.shader.from_builtin("UNIFORM_COLOR")
         if _SHADER_SMOOTH is None:
             _SHADER_SMOOTH = gpu.shader.from_builtin("SMOOTH_COLOR")
+
+        if _PREVIEW_HINT_PLANES:
+            tris_map = {}
+            lines_map = {}
+            for kind, (v0, v1, v2, v3) in _PREVIEW_HINT_PLANES:
+                tris_map.setdefault(kind, []).extend((v0, v1, v2, v0, v2, v3))
+                lines_map.setdefault(kind, []).extend((v0, v1, v1, v2, v2, v3, v3, v0))
+            for kind, pts in tris_map.items():
+                if pts:
+                    _BATCH_FILL_BY_KIND[kind] = batch_for_shader(_SHADER_FLAT, "TRIS", {"pos": pts})
+            for kind, pts in lines_map.items():
+                if pts:
+                    _BATCH_LINE_BY_KIND[kind] = batch_for_shader(_SHADER_FLAT, "LINES", {"pos": pts})
+
         if _PROBE_RAYS:
             line_pos = []
             for a, b in _PROBE_RAYS:
@@ -91,20 +133,35 @@ def _rebuild_probe_overlay():
     except Exception:
         _BATCH_RAYS = None
         _BATCH_PTS = None
+        _BATCH_FILL_BY_KIND = {}
+        _BATCH_LINE_BY_KIND = {}
 
 
 def _draw_probe_overlay():
-    if _BATCH_RAYS is None and _BATCH_PTS is None:
+    if not _BATCH_FILL_BY_KIND and not _BATCH_LINE_BY_KIND and _BATCH_RAYS is None and _BATCH_PTS is None:
         return
     try:
         gpu.state.blend_set("ALPHA")
         gpu.state.depth_test_set("LESS_EQUAL")
         gpu.state.depth_mask_set(False)
-        if _BATCH_RAYS is not None and _SHADER_FLAT is not None:
-            gpu.state.line_width_set(1.5)
+        if _SHADER_FLAT is not None:
             _SHADER_FLAT.bind()
-            _SHADER_FLAT.uniform_float("color", (0.15, 0.95, 0.80, 0.45))
-            _BATCH_RAYS.draw(_SHADER_FLAT)
+            # Draw planned HINT cutting planes (Rooms=Gold, Levels=Cyan, Streets=Green)
+            for kind in ("level", "street", "room"):
+                fill_col, line_col = _HINT_KIND_COLORS[kind]
+                fb = _BATCH_FILL_BY_KIND.get(kind)
+                if fb is not None:
+                    _SHADER_FLAT.uniform_float("color", fill_col)
+                    fb.draw(_SHADER_FLAT)
+                lb = _BATCH_LINE_BY_KIND.get(kind)
+                if lb is not None:
+                    gpu.state.line_width_set(2.5 if kind != "level" else 1.5)
+                    _SHADER_FLAT.uniform_float("color", line_col)
+                    lb.draw(_SHADER_FLAT)
+            if _BATCH_RAYS is not None:
+                gpu.state.line_width_set(1.2)
+                _SHADER_FLAT.uniform_float("color", (0.15, 0.95, 0.80, 0.40))
+                _BATCH_RAYS.draw(_SHADER_FLAT)
         if _BATCH_PTS is not None and _SHADER_SMOOTH is not None:
             gpu.state.point_size_set(7.0)
             _SHADER_SMOOTH.bind()
@@ -128,7 +185,7 @@ def _ensure_probe_draw_handler():
 
 
 def _remove_probe_draw_handler():
-    global _DRAW_HANDLE, _BATCH_RAYS, _BATCH_PTS
+    global _DRAW_HANDLE, _BATCH_RAYS, _BATCH_PTS, _BATCH_FILL_BY_KIND, _BATCH_LINE_BY_KIND
     if _DRAW_HANDLE is not None:
         try:
             bpy.types.SpaceView3D.draw_handler_remove(_DRAW_HANDLE, "WINDOW")
@@ -137,6 +194,8 @@ def _remove_probe_draw_handler():
         _DRAW_HANDLE = None
     _BATCH_RAYS = None
     _BATCH_PTS = None
+    _BATCH_FILL_BY_KIND = {}
+    _BATCH_LINE_BY_KIND = {}
 
 
 def _collect_world_solids_and_sky(scene):
@@ -709,30 +768,23 @@ def _select_best_bsp_split(region, region_walls, min_leaf_size: float):
     return None
 
 
-def generate_smart_auto_hints(context, max_rooms: int = 12, probes_per_axis: int = 5,
-                              street_budget: int = 20, min_leaf_size: float = 1024.0,
-                              do_rooms: bool = True, do_multi_level: bool = True,
-                              do_streets: bool = True, show_probes: bool = True,
-                              clear_previous: bool = True, **_kwargs) -> dict:
-    """Visibility-Probe Room Partitioning + Multi-Level Inter-Building Detail + Wall-Clipped Streets."""
-    global _PROBE_POINTS, _PROBE_RAYS
-    if sc is None:
-        return {"total": 0, "rooms": 0, "room_cuts": 0, "levels": 0, "street_cuts": 0}
-
+def plan_smart_auto_hints(context, max_rooms: int = 12, probes_per_axis: int = 5,
+                          street_budget: int = 20, min_leaf_size: float = 1024.0,
+                          do_rooms: bool = True, do_multi_level: bool = True,
+                          do_streets: bool = True) -> dict:
+    """Pure Dry-Run planner: computes all room cuts, multi-level layers, street cuts, probes & rays
+    WITHOUT modifying any Blender objects in the scene!"""
+    plan = {
+        "specs": [],        # list of (kind, mn, mx, nvec, name)
+        "probe_pts": [],
+        "probe_rays": [],
+        "counts": {"total": 0, "rooms": 0, "room_cuts": 0, "levels": 0, "street_cuts": 0},
+    }
     scene = context.scene
-    if clear_previous:
-        for obj in list(scene.objects):
-            if obj.get("source_auto_hint", False):
-                bpy.data.objects.remove(obj, do_unlink=True)
-        _PROBE_POINTS = []
-        _PROBE_RAYS = []
-        _rebuild_probe_overlay()
-        context.view_layer.update()
-
     all_walls, sky_boxes = _collect_world_solids_and_sky(scene)
     env = _find_main_skybox_envelope(all_walls, sky_boxes)
     if not all_walls or env is None:
-        return {"total": 0, "rooms": 0, "room_cuts": 0, "levels": 0, "street_cuts": 0}
+        return plan
 
     env_mn, env_mx = env
     walls = [
@@ -742,70 +794,58 @@ def generate_smart_auto_hints(context, max_rooms: int = 12, probes_per_axis: int
             w["mx"][2] > env_mn[2] - 1024.0 and w["mn"][2] < env_mx[2] + 64.0)
     ]
     if not walls:
-        return {"total": 0, "rooms": 0, "room_cuts": 0, "levels": 0, "street_cuts": 0}
+        return plan
 
     ground_z, story1_z, roof_z = _detect_ground_story_and_roof_z(walls, env_mn, env_mx)
     vis_walls = [
         w for w in walls
         if w["sz"][2] >= 128.0 and w["mx"][2] >= ground_z + 128.0 and w["mn"][2] <= roof_z - 48.0
     ]
+    counts = plan["counts"]
 
-    counts = {"total": 0, "rooms": 0, "room_cuts": 0, "levels": 0, "street_cuts": 0}
-    _ensure_autohints_visgroup(scene)
-
-    # 1. MULTI-LEVEL INTER-BUILDING DETAIL LAYERS (Roofline + 1st-Story Street Cutoff)
+    # 1. MULTI-LEVEL INTER-BUILDING DETAIL LAYERS
     if do_multi_level:
-        # Upper roofline horizontal hint (seals open sky above buildings)
-        _create_hint_skip_box(
-            context,
+        plan["specs"].append((
+            "level",
             (env_mn[0], env_mn[1], roof_z),
             (env_mx[0], env_mx[1], roof_z + 32.0),
             Vector((0.0, 0.0, -1.0)),
             "autohint_level_roofline",
-        )
+        ))
         counts["levels"] += 1
         counts["total"] += 1
 
-        # Ground-story horizontal detail level between buildings (isolates 1st floor street from upper floors!)
         if story1_z is not None and ground_z + 96.0 <= story1_z <= roof_z - 96.0:
-            _create_hint_skip_box(
-                context,
+            plan["specs"].append((
+                "level",
                 (env_mn[0], env_mn[1], story1_z),
                 (env_mx[0], env_mx[1], story1_z + 16.0),
                 Vector((0.0, 0.0, -1.0)),
                 "autohint_level_story1",
-            )
+            ))
             counts["levels"] += 1
             counts["total"] += 1
 
-    # 2. INTERIOR ROOM DETECTION & VISIBILITY-PROBE PARTITIONING (splits rooms into 2–3 visibility zones!)
-    all_probe_pts = []
-    all_probe_rays = []
+    # 2. INTERIOR ROOM DETECTION & VISIBILITY-PROBE PARTITIONING
     if do_rooms and max_rooms > 0:
         rooms = _detect_interior_rooms(walls, ground_z, roof_z, max_rooms=max_rooms)
-        for r_idx, room in enumerate(rooms):
+        for room in rooms:
             cuts, p_pts, p_rays = _partition_room_by_visibility_probes(
                 room, walls, probes_per_axis=probes_per_axis
             )
             if cuts:
                 counts["rooms"] += 1
-                all_probe_pts.extend(p_pts)
-                all_probe_rays.extend(p_rays)
+                plan["probe_pts"].extend(p_pts)
+                plan["probe_rays"].extend(p_rays)
                 for c_idx, (mn, mx, nvec) in enumerate(cuts):
                     counts["room_cuts"] += 1
                     counts["total"] += 1
-                    _create_hint_skip_box(
-                        context, mn, mx, nvec,
+                    plan["specs"].append((
+                        "room", mn, mx, nvec,
                         f"autohint_room_{counts['rooms']}_cut_{c_idx + 1}",
-                    )
+                    ))
 
-    if show_probes and (all_probe_pts or all_probe_rays):
-        _PROBE_POINTS = all_probe_pts
-        _PROBE_RAYS = all_probe_rays
-        _ensure_probe_draw_handler()
-        _rebuild_probe_overlay()
-
-    # 3. WALL-CLIPPED STREET BSP PARTITIONING (strictly wall-to-wall between buildings!)
+    # 3. WALL-CLIPPED STREET BSP PARTITIONING
     if do_streets and street_budget > 0:
         root_region = (env_mn[0], env_mn[1], env_mx[0], env_mx[1])
         root_area = (env_mx[0] - env_mn[0]) * (env_mx[1] - env_mn[1])
@@ -838,16 +878,68 @@ def generate_smart_auto_hints(context, max_rooms: int = 12, probes_per_axis: int
                     nvec = Vector((0.0, 1.0, 0.0))
                 counts["street_cuts"] += 1
                 counts["total"] += 1
-                _create_hint_skip_box(
-                    context, mn, mx, nvec,
+                plan["specs"].append((
+                    "street", mn, mx, nvec,
                     f"autohint_street_{'X' if axis == 0 else 'Y'}_{counts['street_cuts']}",
-                )
+                ))
             left_reg = (x0, y0, coord, y1) if axis == 0 else (x0, y0, x1, coord)
             right_reg = (coord, y0, x1, y1) if axis == 0 else (x0, coord, x1, y1)
             for child in (left_reg, right_reg):
                 if child[2] - child[0] >= min_leaf_size * 1.4 or child[3] - child[1] >= min_leaf_size * 1.4:
                     heapq.heappush(heap, (-((child[2] - child[0]) * (child[3] - child[1])), tie, child))
                     tie += 1
+
+    return plan
+
+
+def preview_smart_auto_hints(context, show_probes: bool = True, **kwargs) -> dict:
+    """Compute a Dry-Run hint plan and display ALL planned HINT planes + probes in 3D WITHOUT modifying the scene!"""
+    global _LAST_HINT_PLAN, _PREVIEW_HINT_PLANES, _PROBE_POINTS, _PROBE_RAYS
+    plan = plan_smart_auto_hints(context, **kwargs)
+    _LAST_HINT_PLAN = plan
+    _PREVIEW_HINT_PLANES = [
+        (kind, _hint_spec_to_quad(mn, mx, nvec))
+        for kind, mn, mx, nvec, _name in plan["specs"]
+    ]
+    _PROBE_POINTS = list(plan["probe_pts"]) if show_probes else []
+    _PROBE_RAYS = list(plan["probe_rays"]) if show_probes else []
+    _ensure_probe_draw_handler()
+    _rebuild_probe_overlay()
+    if not bpy.app.background and context.screen:
+        for a in context.screen.areas:
+            if a.type == "VIEW_3D":
+                a.tag_redraw()
+    return plan["counts"]
+
+
+def apply_hint_plan(context, plan=None, show_probes: bool = True, clear_previous: bool = True) -> dict:
+    """Materialize a planned HINT/SKIP set into real worldspawn brushes in VisGroup 'AutoHints'."""
+    global _LAST_HINT_PLAN, _PREVIEW_HINT_PLANES, _PROBE_POINTS, _PROBE_RAYS
+    if sc is None:
+        return {"total": 0, "rooms": 0, "room_cuts": 0, "levels": 0, "street_cuts": 0}
+    if plan is None:
+        plan = _LAST_HINT_PLAN
+    if not plan or not plan.get("specs"):
+        return {"total": 0, "rooms": 0, "room_cuts": 0, "levels": 0, "street_cuts": 0}
+
+    scene = context.scene
+    if clear_previous:
+        for obj in list(scene.objects):
+            if obj.get("source_auto_hint", False):
+                bpy.data.objects.remove(obj, do_unlink=True)
+        context.view_layer.update()
+
+    _ensure_autohints_visgroup(scene)
+    for _kind, mn, mx, nvec, name in plan["specs"]:
+        _create_hint_skip_box(context, mn, mx, nvec, name)
+
+    # Clear preview planes (now real brushes exist), optionally keep probes/rays visible
+    _PREVIEW_HINT_PLANES = []
+    _PROBE_POINTS = list(plan["probe_pts"]) if show_probes else []
+    _PROBE_RAYS = list(plan["probe_rays"]) if show_probes else []
+    if _PROBE_POINTS or _PROBE_RAYS:
+        _ensure_probe_draw_handler()
+    _rebuild_probe_overlay()
 
     from ..viewport import gpu_2d_renderer, gpu_3d_renderer
     gpu_2d_renderer.invalidate_2d_wire_cache()
@@ -856,16 +948,42 @@ def generate_smart_auto_hints(context, max_rooms: int = 12, probes_per_axis: int
         for a in context.screen.areas:
             if a.type == "VIEW_3D":
                 a.tag_redraw()
-    return counts
+    return plan["counts"]
+
+
+def generate_smart_auto_hints(context, max_rooms: int = 12, probes_per_axis: int = 5,
+                              street_budget: int = 20, min_leaf_size: float = 1024.0,
+                              do_rooms: bool = True, do_multi_level: bool = True,
+                              do_streets: bool = True, show_probes: bool = True,
+                              clear_previous: bool = True, preview_only: bool = False, **_kwargs) -> dict:
+    """Entry point: either 3D Dry-Run Preview (`preview_only=True`) or direct Brush Creation."""
+    kwargs = dict(
+        max_rooms=max_rooms,
+        probes_per_axis=probes_per_axis,
+        street_budget=street_budget,
+        min_leaf_size=min_leaf_size,
+        do_rooms=do_rooms,
+        do_multi_level=do_multi_level,
+        do_streets=do_streets,
+    )
+    if preview_only:
+        return preview_smart_auto_hints(context, show_probes=show_probes, **kwargs)
+    plan = plan_smart_auto_hints(context, **kwargs)
+    return apply_hint_plan(context, plan=plan, show_probes=show_probes, clear_previous=clear_previous)
 
 
 class HAMMERPP_OT_smart_auto_hint(bpy.types.Operator):
-    """Visibility-Probe Room & Multi-Level Auto-Hint Optimizer."""
+    """Visibility-Probe Room & Multi-Level Auto-Hint Optimizer (with 3D Dry-Run Preview)."""
     bl_idname = "hammerpp.smart_auto_hint"
-    bl_label = "Smart Auto-Hint Optimizer (Probes + Rooms + Levels)"
-    bl_description = "Partition interior rooms into 2–3 visibility zones via N observer probes + multi-level inter-building layers + wall-clipped street hints"
+    bl_label = "Smart Auto-Hint Optimizer (Preview / Apply)"
+    bl_description = "Preview planned HINT/SKIP planes + room visibility probes in 3D, or create real HINT/SKIP brushes"
     bl_options = {"UNDO"}
 
+    preview_only: bpy.props.BoolProperty(
+        name="3D Preview Only (Don't Create Brushes Yet)",
+        default=True,
+        description="Render planned HINT planes (Gold=Rooms, Blue=Levels, Green=Streets) in 3D before creating brushes",
+    )
     do_rooms: bpy.props.BoolProperty(name="Interior Room Visibility-Probe Splits (2–3 zones/room)", default=True)
     max_rooms: bpy.props.IntProperty(name="Max Interior Rooms", default=12, min=1, max=48)
     probes_per_axis: bpy.props.IntProperty(name="Probes per Axis (NxN in each room)", default=5, min=3, max=8)
@@ -877,11 +995,16 @@ class HAMMERPP_OT_smart_auto_hint(bpy.types.Operator):
     clear_previous: bpy.props.BoolProperty(name="Replace Previous Auto-Hints", default=True)
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=460)
+        return context.window_manager.invoke_props_dialog(self, width=470)
 
     def draw(self, context):
         layout = self.layout
         layout.label(text="Visibility-Probe Room & Multi-Level Optimizer:", icon="MOD_SOLIDIFY")
+        box_mode = layout.box()
+        box_mode.prop(self, "preview_only")
+        if self.preview_only:
+            box_mode.label(text="Preview Colors: Gold=Rooms | Blue=Levels | Green=Streets", icon="HIDE_OFF")
+        layout.separator()
         layout.prop(self, "do_rooms")
         if self.do_rooms:
             box = layout.box()
@@ -896,7 +1019,8 @@ class HAMMERPP_OT_smart_auto_hint(bpy.types.Operator):
             box2.prop(self, "street_budget")
             box2.prop(self, "min_leaf_size")
         layout.separator()
-        layout.prop(self, "clear_previous")
+        if not self.preview_only:
+            layout.prop(self, "clear_previous")
 
     def execute(self, context):
         res = generate_smart_auto_hints(
@@ -910,33 +1034,64 @@ class HAMMERPP_OT_smart_auto_hint(bpy.types.Operator):
             do_streets=self.do_streets,
             show_probes=self.show_probes,
             clear_previous=self.clear_previous,
+            preview_only=self.preview_only,
         )
         if res["total"] == 0:
             self.report({"WARNING"}, "No suitable rooms/streets found for Auto-Hints.")
             return {"CANCELLED"}
+        if self.preview_only:
+            self.report(
+                {"INFO"},
+                f"3D Hint Preview: {res['total']} planes "
+                f"({res['rooms']} rooms / {res['room_cuts']} cuts, {res['levels']} levels, {res['street_cuts']} streets). "
+                f"Use 'Apply Hint Preview' to create brushes.",
+            )
+        else:
+            self.report(
+                {"INFO"},
+                f"Created {res['total']} HINT/SKIP brushes: "
+                f"{res['rooms']} rooms ({res['room_cuts']} cuts), "
+                f"{res['levels']} multi-level layers, {res['street_cuts']} street cuts.",
+            )
+        return {"FINISHED"}
+
+
+class HAMMERPP_OT_apply_hint_preview(bpy.types.Operator):
+    """Create real HINT/SKIP brushes from the current 3D Hint Preview."""
+    bl_idname = "hammerpp.apply_hint_preview"
+    bl_label = "Apply Hint Preview (Create Brushes)"
+    bl_description = "Convert the currently previewed 3D HINT planes into real HINT/SKIP brushes in VisGroup 'AutoHints'"
+    bl_options = {"UNDO"}
+
+    def execute(self, context):
+        if not _LAST_HINT_PLAN or not _LAST_HINT_PLAN.get("specs"):
+            self.report({"WARNING"}, "No active Hint Preview. Run 'Smart Auto-Hint Optimizer' in Preview mode first.")
+            return {"CANCELLED"}
+        res = apply_hint_plan(context, plan=_LAST_HINT_PLAN, show_probes=bool(_PROBE_POINTS), clear_previous=True)
         self.report(
             {"INFO"},
-            f"Placed {res['total']} HINT/SKIP brushes: "
-            f"{res['rooms']} rooms ({res['room_cuts']} cuts), "
-            f"{res['levels']} multi-level layers, {res['street_cuts']} street cuts.",
+            f"Applied Hint Preview -> created {res['total']} HINT/SKIP brushes "
+            f"({res['rooms']} rooms / {res['room_cuts']} cuts, {res['levels']} levels, {res['street_cuts']} streets).",
         )
         return {"FINISHED"}
 
 
 class HAMMERPP_OT_clear_auto_hints(bpy.types.Operator):
-    """Remove all generated Smart Auto-Hint brushes & 3D Visibility Probes."""
+    """Remove all generated Smart Auto-Hint brushes, 3D Hint Preview & Visibility Probes."""
     bl_idname = "hammerpp.clear_auto_hints"
-    bl_label = "Clear Auto-Hints"
-    bl_description = "Delete all generated Smart Auto-Hint (HINT/SKIP) brushes and clear 3D probes"
+    bl_label = "Clear Auto-Hints & Preview"
+    bl_description = "Delete all generated Smart Auto-Hint (HINT/SKIP) brushes and clear 3D Hint Preview / Probes"
     bl_options = {"UNDO"}
 
     def execute(self, context):
-        global _PROBE_POINTS, _PROBE_RAYS
+        global _LAST_HINT_PLAN, _PREVIEW_HINT_PLANES, _PROBE_POINTS, _PROBE_RAYS
         n = 0
         for obj in list(context.scene.objects):
             if obj.get("source_auto_hint", False):
                 bpy.data.objects.remove(obj, do_unlink=True)
                 n += 1
+        _LAST_HINT_PLAN = None
+        _PREVIEW_HINT_PLANES = []
         _PROBE_POINTS = []
         _PROBE_RAYS = []
         _rebuild_probe_overlay()
@@ -944,12 +1099,17 @@ class HAMMERPP_OT_clear_auto_hints(bpy.types.Operator):
         from ..viewport import gpu_2d_renderer, gpu_3d_renderer
         gpu_2d_renderer.invalidate_2d_wire_cache()
         gpu_3d_renderer.invalidate_3d_cache()
-        self.report({"INFO"}, f"Removed {n} Auto-Hint brush(es).")
+        if not bpy.app.background and context.screen:
+            for a in context.screen.areas:
+                if a.type == "VIEW_3D":
+                    a.tag_redraw()
+        self.report({"INFO"}, f"Cleared 3D Hint Preview and removed {n} Auto-Hint brush(es).")
         return {"FINISHED"}
 
 
 CLASSES = (
     HAMMERPP_OT_smart_auto_hint,
+    HAMMERPP_OT_apply_hint_preview,
     HAMMERPP_OT_clear_auto_hints,
 )
 
