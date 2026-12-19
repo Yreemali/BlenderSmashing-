@@ -321,43 +321,134 @@ int main(int argc, char **argv) {
     return td_idx;
   };
 
-  auto add_brush = [&](const BrushSolid &solid) {
+  auto is_non_rendering_material = [](const std::string &mat) -> bool {
+    std::string ml = mat;
+    std::transform(ml.begin(), ml.end(), ml.begin(), ::tolower);
+    static const char *kSkipTokens[] = {
+        "toolsnodraw", "toolsskip", "toolshint", "toolsclip", "toolsplayerclip",
+        "toolsnpcclip", "toolstrigger", "toolsinvisible", "toolsblockbullets",
+        "toolsblocklight", "toolsareaportal", "toolsoccluder", "toolsorigin",
+        "toolsfog", "toolsblack",
+    };
+    for (const char *tok : kSkipTokens) {
+      if (ml.find(tok) != std::string::npos) return true;
+    }
+    return false;
+  };
+
+  auto is_hint_or_skip_brush = [](const BrushSolid &solid) -> bool {
+    for (const auto &s : solid.sides) {
+      std::string ml = s.material;
+      std::transform(ml.begin(), ml.end(), ml.begin(), ::tolower);
+      if (ml.find("toolshint") != std::string::npos || ml.find("toolsskip") != std::string::npos) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  // Deduplication hash maps (matches original Valve vbsp limits: verts < 65535, texinfos < 12288, planes < 65535)
+  std::unordered_map<std::string, uint16_t> vert_map;
+  auto get_or_add_vertex = [&](double x, double y, double z) -> uint16_t {
+    int64_t qx = static_cast<int64_t>(std::llround(x * 8.0));
+    int64_t qy = static_cast<int64_t>(std::llround(y * 8.0));
+    int64_t qz = static_cast<int64_t>(std::llround(z * 8.0));
+    std::string key = std::to_string(qx) + "," + std::to_string(qy) + "," + std::to_string(qz);
+    auto it = vert_map.find(key);
+    if (it != vert_map.end()) return it->second;
+    if (verts.size() >= 65534) return static_cast<uint16_t>(verts.size() - 1);
+    uint16_t idx = static_cast<uint16_t>(verts.size());
+    verts.push_back({{static_cast<float>(x), static_cast<float>(y), static_cast<float>(z)}});
+    vert_map.emplace(std::move(key), idx);
+    return idx;
+  };
+
+  std::unordered_map<std::string, uint16_t> plane_map;
+  auto get_or_add_plane = [&](const Plane &pl) -> uint16_t {
+    int64_t nx = static_cast<int64_t>(std::llround(pl.normal.x * 1000.0));
+    int64_t ny = static_cast<int64_t>(std::llround(pl.normal.y * 1000.0));
+    int64_t nz = static_cast<int64_t>(std::llround(pl.normal.z * 1000.0));
+    int64_t dd = static_cast<int64_t>(std::llround(pl.dist * 16.0));
+    std::string key = std::to_string(nx) + "," + std::to_string(ny) + "," + std::to_string(nz) + "," + std::to_string(dd);
+    auto it = plane_map.find(key);
+    if (it != plane_map.end()) return it->second;
+    if (planes.size() >= 65534) return static_cast<uint16_t>(planes.size() - 1);
+    uint16_t pnum = static_cast<uint16_t>(planes.size());
+    BspPlane bp{};
+    bp.normal[0] = static_cast<float>(pl.normal.x);
+    bp.normal[1] = static_cast<float>(pl.normal.y);
+    bp.normal[2] = static_cast<float>(pl.normal.z);
+    bp.dist = static_cast<float>(pl.dist);
+    planes.push_back(bp);
+    plane_map.emplace(std::move(key), pnum);
+    return pnum;
+  };
+
+  std::unordered_map<std::string, int16_t> texinfo_map;
+  auto get_or_add_texinfo = [&](const BrushSide &s) -> int16_t {
+    BspTexInfo ti{};
+    double us = (std::abs(s.uv.uaxis.scale) > 1e-6) ? s.uv.uaxis.scale : 0.25;
+    double vs = (std::abs(s.uv.vaxis.scale) > 1e-6) ? s.uv.vaxis.scale : 0.25;
+    ti.textureVecs[0][0] = static_cast<float>(s.uv.uaxis.axis.x / us);
+    ti.textureVecs[0][1] = static_cast<float>(s.uv.uaxis.axis.y / us);
+    ti.textureVecs[0][2] = static_cast<float>(s.uv.uaxis.axis.z / us);
+    ti.textureVecs[0][3] = static_cast<float>(s.uv.uaxis.offset);
+    ti.textureVecs[1][0] = static_cast<float>(s.uv.vaxis.axis.x / vs);
+    ti.textureVecs[1][1] = static_cast<float>(s.uv.vaxis.axis.y / vs);
+    ti.textureVecs[1][2] = static_cast<float>(s.uv.vaxis.axis.z / vs);
+    ti.textureVecs[1][3] = static_cast<float>(s.uv.vaxis.offset);
+    std::memcpy(ti.lightmapVecs, ti.textureVecs, sizeof(ti.textureVecs));
+    ti.texdata = get_or_add_texdata(s.material);
+
+    // Quantize key so identical materials & aligned UVs share the same texinfo (< 12288 limit!)
+    std::ostringstream ks;
+    ks << ti.texdata << ':';
+    for (int r = 0; r < 2; ++r)
+      for (int c = 0; c < 4; ++c)
+        ks << static_cast<int64_t>(std::llround(ti.textureVecs[r][c] * 100.0f)) << ',';
+    std::string key = ks.str();
+    auto it = texinfo_map.find(key);
+    if (it != texinfo_map.end()) return it->second;
+    if (texinfos.size() >= 12280) return static_cast<int16_t>(texinfos.size() - 1);
+    int16_t ti_idx = static_cast<int16_t>(texinfos.size());
+    texinfos.push_back(ti);
+    texinfo_map.emplace(std::move(key), ti_idx);
+    return ti_idx;
+  };
+
+  size_t culled_tool_faces = 0;
+  auto add_brush = [&](const BrushSolid &solid, bool emit_render_faces = true) {
+    // HINT/SKIP brushes are non-solid vis-splitters: never emit collision brushes or render faces
+    if (is_hint_or_skip_brush(solid)) {
+      culled_tool_faces += solid.sides.size();
+      return;
+    }
+
     BspBrush bb{};
     bb.firstside = static_cast<int32_t>(bsp_brushsides.size());
     bb.numsides = static_cast<int32_t>(solid.sides.size());
     bb.contents = 1;
-    leafbrushes.push_back(static_cast<uint16_t>(bsp_brushes.size()));
+    if (bsp_brushes.size() < 65534) {
+      leafbrushes.push_back(static_cast<uint16_t>(bsp_brushes.size()));
+    }
     bsp_brushes.push_back(bb);
 
     for (const auto &s : solid.sides) {
-      uint16_t pnum = static_cast<uint16_t>(planes.size());
-      BspPlane bp{};
-      bp.normal[0] = static_cast<float>(s.plane.normal.x);
-      bp.normal[1] = static_cast<float>(s.plane.normal.y);
-      bp.normal[2] = static_cast<float>(s.plane.normal.z);
-      bp.dist = static_cast<float>(s.plane.dist);
-      planes.push_back(bp);
-
-      BspTexInfo ti{};
-      ti.textureVecs[0][0] = static_cast<float>(s.uv.uaxis.axis.x / s.uv.uaxis.scale);
-      ti.textureVecs[0][1] = static_cast<float>(s.uv.uaxis.axis.y / s.uv.uaxis.scale);
-      ti.textureVecs[0][2] = static_cast<float>(s.uv.uaxis.axis.z / s.uv.uaxis.scale);
-      ti.textureVecs[0][3] = static_cast<float>(s.uv.uaxis.offset);
-      ti.textureVecs[1][0] = static_cast<float>(s.uv.vaxis.axis.x / s.uv.vaxis.scale);
-      ti.textureVecs[1][1] = static_cast<float>(s.uv.vaxis.axis.y / s.uv.vaxis.scale);
-      ti.textureVecs[1][2] = static_cast<float>(s.uv.vaxis.axis.z / s.uv.vaxis.scale);
-      ti.textureVecs[1][3] = static_cast<float>(s.uv.vaxis.offset);
-      std::memcpy(ti.lightmapVecs, ti.textureVecs, sizeof(ti.textureVecs));
-      ti.texdata = get_or_add_texdata(s.material);
-      int16_t ti_idx = static_cast<int16_t>(texinfos.size());
-      texinfos.push_back(ti);
+      uint16_t pnum = get_or_add_plane(s.plane);
+      int16_t ti_idx = get_or_add_texinfo(s);
 
       BspBrushSide bbs{};
       bbs.planenum = pnum;
       bbs.texinfo = ti_idx;
       bsp_brushsides.push_back(bbs);
 
-      if (s.winding.size() >= 3) {
+      if (!emit_render_faces || is_non_rendering_material(s.material)) {
+        culled_tool_faces++;
+        continue;
+      }
+
+      // Source Engine / Garry's Mod hard limit: MAX_MAP_SURFACES = 32768
+      if (s.winding.size() >= 3 && faces.size() < 32760) {
         BspFace bf{};
         bf.planenum = pnum;
         bf.firstedge = static_cast<int32_t>(surfedges.size());
@@ -366,15 +457,15 @@ int main(int argc, char **argv) {
         bf.area = static_cast<float>(s.winding.area());
         bf.smoothingGroups = static_cast<uint32_t>(s.uv.smoothing_groups);
 
-        uint16_t base_v = static_cast<uint16_t>(verts.size());
+        std::vector<uint16_t> face_verts;
+        face_verts.reserve(s.winding.size());
         for (const auto &pt : s.winding.pts) {
-          verts.push_back({{static_cast<float>(pt.x), static_cast<float>(pt.y),
-                            static_cast<float>(pt.z)}});
+          face_verts.push_back(get_or_add_vertex(pt.x, pt.y, pt.z));
         }
-        for (size_t k = 0; k < s.winding.size(); ++k) {
+        for (size_t k = 0; k < face_verts.size(); ++k) {
           BspEdge e{};
-          e.v[0] = static_cast<uint16_t>(base_v + k);
-          e.v[1] = static_cast<uint16_t>(base_v + ((k + 1) % s.winding.size()));
+          e.v[0] = face_verts[k];
+          e.v[1] = face_verts[(k + 1) % face_verts.size()];
           int32_t e_idx = static_cast<int32_t>(edges.size());
           edges.push_back(e);
           surfedges.push_back(e_idx);
@@ -436,10 +527,20 @@ int main(int argc, char **argv) {
         entity_origins.push_back(p);
       }
     }
+    std::string ecls;
+    if (auto cls_p = ent->get_property("classname")) {
+      ecls = *cls_p;
+      std::transform(ecls.begin(), ecls.end(), ecls.begin(), ::tolower);
+    }
+    bool ent_renders = (ecls.rfind("trigger_", 0) != 0 &&
+                        ecls.find("areaportal") == std::string::npos &&
+                        ecls.find("occluder") == std::string::npos &&
+                        ecls.find("viscluster") == std::string::npos &&
+                        ecls.find("clip") == std::string::npos);
     for (const auto *sblk : ent->find_children("solid")) {
       BrushSolid solid;
       if (BrushSolid::from_vmf(*sblk, solid)) {
-        add_brush(solid);
+        add_brush(solid, ent_renders);
       }
     }
   }
