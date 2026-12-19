@@ -347,6 +347,8 @@ _PALETTE_ACTIONS = [
     ("Jumpman Mode (Playtest in 3D)", "OP", "hammerpp.jumpman_mode"),
     ("3D Single-Face Paint Mode (Pick/Paint 1 Face)", "OP", "hammerpp.face_pick_paint_3d"),
     ("Load Portal File (.prt Visleafs)", "OP", "hammerpp.load_portalfile"),
+    ("Smart Auto-Hint Optimizer (Generate HINT/SKIP)", "OP", "hammerpp.smart_auto_hint"),
+    ("Clear Auto-Hints", "OP", "hammerpp.clear_auto_hints"),
     ("Displacement: Sew Edges", "OP", "hammerpp.disp_sew"),
     ("Displacement: Subdivide (Smooth)", "OP", "hammerpp.disp_subdivide"),
     ("Displacement: Invert Alpha", "OP", "hammerpp.disp_invert_alpha"),

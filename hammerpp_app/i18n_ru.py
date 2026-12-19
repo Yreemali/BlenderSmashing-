@@ -114,6 +114,8 @@ _RU_STRINGS = {
     "Recover Autosave (.vmf)...": "Восстановить автосохранение (.vmf)...",
     "Load Portal File (.prt)": "Загрузить Portal File (.prt)",
     "Unload Portal File": "Выгрузить Portal File",
+    "Smart Auto-Hint Optimizer...": "Умная авто-расстановка Hint...",
+    "Clear Auto-Hints": "Очистить авто-хинты",
     "3D Single-Face Paint Mode": "Покраска отдельных граней в 3D",
     "Displacement: Sew Edges": "Displacement: Сшить края (Sew)",
     "Displacement: Subdivide (Smooth)": "Displacement: Сгладить (Subdivide)",

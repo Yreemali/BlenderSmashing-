@@ -8,6 +8,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iostream>
 #include <queue>
 #include <sstream>
@@ -160,13 +161,117 @@ bool detect_leak_and_write_pointfile(const std::vector<BrushSolid> &world_brushe
   return false;
 }
 
+struct SmartHintPlane {
+  int axis = 0;       // 0=X, 1=Y, 2=Z
+  double coord = 0.0; // split coordinate along axis
+  double score = 0.0; // visibility culling gain score
+  std::string kind;   // "roofline", "corner", "user_hint"
+};
+
+std::vector<SmartHintPlane> compute_smart_hint_planes(const std::vector<BrushSolid> &world_brushes,
+                                                      const BBox &world_bounds,
+                                                      int max_budget = 24,
+                                                      double min_spacing = 256.0) {
+  std::vector<SmartHintPlane> candidates;
+  if (!world_bounds.valid() || world_brushes.empty()) return candidates;
+
+  auto snap16 = [](double v) { return std::round(v / 16.0) * 16.0; };
+  double z_sky = world_bounds.maxs.z;
+  double z_floor = world_bounds.mins.z;
+
+  // 1. Collect explicit user TOOLS/TOOLSHINT planes first (highest priority!)
+  for (const auto &b : world_brushes) {
+    for (const auto &s : b.sides) {
+      std::string ml = s.material;
+      std::transform(ml.begin(), ml.end(), ml.begin(), ::tolower);
+      if (ml.find("toolshint") != std::string::npos) {
+        double ax = std::abs(s.plane.normal.x);
+        double ay = std::abs(s.plane.normal.y);
+        double az = std::abs(s.plane.normal.z);
+        int axis = (az >= ax && az >= ay) ? 2 : ((ax >= ay) ? 0 : 1);
+        double coord = snap16(s.plane.dist * (axis == 0 ? (s.plane.normal.x >= 0 ? 1 : -1)
+                                                        : (axis == 1 ? (s.plane.normal.y >= 0 ? 1 : -1)
+                                                                     : (s.plane.normal.z >= 0 ? 1 : -1))));
+        candidates.push_back({axis, coord, 1e9, "user_hint"});
+      }
+    }
+  }
+
+  // 2. Roofline Horizontal Hint: cluster top-Z of tall walls strictly below skybox ceiling
+  std::unordered_map<int, double> z_hist;
+  std::unordered_map<int, double> x_hist;
+  std::unordered_map<int, double> y_hist;
+  for (const auto &b : world_brushes) {
+    BBox bb = b.bounds();
+    if (!bb.valid()) continue;
+    Vec3 sz = bb.size();
+    double h = sz.z;
+    if (h >= 96.0 && bb.maxs.z < z_sky - 64.0 && bb.maxs.z > z_floor + 96.0) {
+      int zb = static_cast<int>(snap16(bb.maxs.z + 8.0));
+      z_hist[zb] += std::max(sz.x, sz.y) * h;
+    }
+    // Tall structural walls contribute corner/corridor X & Y vis-blocking edges
+    if (h >= 96.0) {
+      if (sz.y >= 128.0 && sz.x <= 96.0) {
+        int xb = static_cast<int>(snap16((bb.mins.x + bb.maxs.x) * 0.5));
+        if (xb > world_bounds.mins.x + 128.0 && xb < world_bounds.maxs.x - 128.0) {
+          x_hist[xb] += sz.y * h;
+        }
+      }
+      if (sz.x >= 128.0 && sz.y <= 96.0) {
+        int yb = static_cast<int>(snap16((bb.mins.y + bb.maxs.y) * 0.5));
+        if (yb > world_bounds.mins.y + 128.0 && yb < world_bounds.maxs.y - 128.0) {
+          y_hist[yb] += sz.x * h;
+        }
+      }
+    }
+  }
+
+  // Pick dominant roofline Z
+  if (!z_hist.empty()) {
+    auto best_z = std::max_element(z_hist.begin(), z_hist.end(),
+                                   [](const auto &a, const auto &b) { return a.second < b.second; });
+    candidates.push_back({2, static_cast<double>(best_z->first), best_z->second * 2.5, "roofline"});
+  }
+  for (const auto &[xb, sc] : x_hist) {
+    candidates.push_back({0, static_cast<double>(xb), sc, "corner"});
+  }
+  for (const auto &[yb, sc] : y_hist) {
+    candidates.push_back({1, static_cast<double>(yb), sc, "corner"});
+  }
+
+  // Sort by culling gain descending and enforce anti-over-splitting min_spacing + budget
+  std::sort(candidates.begin(), candidates.end(),
+            [](const SmartHintPlane &a, const SmartHintPlane &b) { return a.score > b.score; });
+
+  std::vector<SmartHintPlane> chosen;
+  for (const auto &c : candidates) {
+    if (static_cast<int>(chosen.size()) >= max_budget) break;
+    bool too_close = false;
+    for (const auto &ex : chosen) {
+      if (ex.axis == c.axis && std::abs(ex.coord - c.coord) < min_spacing) {
+        too_close = true;
+        break;
+      }
+    }
+    if (!too_close) chosen.push_back(c);
+  }
+  return chosen;
+}
+
 }  // namespace
 
 int main(int argc, char **argv) {
   std::string vmf_path;
+  bool smart_hint = false;
+  int smart_hint_budget = 24;
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
-    if (!arg.empty() && arg[0] != '-') {
+    if (arg == "-smarthint") {
+      smart_hint = true;
+    } else if (arg == "-smarthint-budget" && i + 1 < argc) {
+      smart_hint_budget = std::clamp(std::atoi(argv[++i]), 2, 128);
+    } else if (!arg.empty() && arg[0] != '-') {
       vmf_path = arg;
     }
   }
@@ -358,23 +463,161 @@ int main(int argc, char **argv) {
     }
   }
 
-  // Minimal valid BSP tree (1 root node + 2 leaves: leaf 0 = void/solid, leaf 1 = cluster 0)
-  std::vector<BspNode> nodes(1);
-  nodes[0].planenum = 0;
-  nodes[0].children[0] = -2;  // leaf 1
-  nodes[0].children[1] = -1;  // leaf 0
-  nodes[0].firstface = 0;
-  nodes[0].numfaces = static_cast<uint16_t>(faces.size());
+  // Build BSP tree & PRT1 portals (multi-cluster smart-hint BSP when -smarthint is enabled!)
+  std::vector<BspNode> nodes;
+  std::vector<BspLeaf> leafs;
+  std::vector<std::string> portal_lines;
+  int num_clusters = 1;
 
-  std::vector<BspLeaf> leafs(2);
-  leafs[0].contents = 1;
-  leafs[0].cluster = -1;
-  leafs[1].contents = 0;
-  leafs[1].cluster = 0;
-  leafs[1].firstleafface = 0;
-  leafs[1].numleaffaces = static_cast<uint16_t>(leaffaces.size());
-  leafs[1].firstleafbrush = 0;
-  leafs[1].numleafbrushes = static_cast<uint16_t>(leafbrushes.size());
+  std::vector<SmartHintPlane> smart_planes;
+  if (smart_hint && world_bounds.valid()) {
+    smart_planes = compute_smart_hint_planes(world_brushes, world_bounds, smart_hint_budget, 256.0);
+  }
+
+  if (smart_planes.empty()) {
+    nodes.resize(1);
+    nodes[0].planenum = 0;
+    nodes[0].children[0] = -2;  // leaf 1
+    nodes[0].children[1] = -1;  // leaf 0
+    nodes[0].firstface = 0;
+    nodes[0].numfaces = static_cast<uint16_t>(faces.size());
+
+    leafs.resize(2);
+    leafs[0].contents = 1;
+    leafs[0].cluster = -1;
+    leafs[1].contents = 0;
+    leafs[1].cluster = 0;
+    leafs[1].firstleafface = 0;
+    leafs[1].numleaffaces = static_cast<uint16_t>(leaffaces.size());
+    leafs[1].firstleafbrush = 0;
+    leafs[1].numleafbrushes = static_cast<uint16_t>(leafbrushes.size());
+  } else {
+    // Leaf 0 = solid/void sentinel
+    BspLeaf solid_leaf{};
+    solid_leaf.contents = 1;
+    solid_leaf.cluster = -1;
+    leafs.push_back(solid_leaf);
+
+    // Partition world_bounds along smart hint planes into balanced BSP nodes + visleaf clusters + PRT1 portals!
+    struct LeafCell {
+      BBox box;
+      int cluster_id;
+    };
+    std::vector<LeafCell> cells;
+
+    std::function<int32_t(const BBox &, size_t)> build_node = [&](const BBox &box, size_t p_idx) -> int32_t {
+      while (p_idx < smart_planes.size()) {
+        const auto &sp = smart_planes[p_idx];
+        double bmin = (sp.axis == 0) ? box.mins.x : ((sp.axis == 1) ? box.mins.y : box.mins.z);
+        double bmax = (sp.axis == 0) ? box.maxs.x : ((sp.axis == 1) ? box.maxs.y : box.maxs.z);
+        if (sp.coord > bmin + 32.0 && sp.coord < bmax - 32.0) {
+          break;
+        }
+        ++p_idx;
+      }
+      if (p_idx >= smart_planes.size() || cells.size() >= 64) {
+        int cid = static_cast<int>(cells.size());
+        cells.push_back({box, cid});
+        BspLeaf lf{};
+        lf.contents = 0;
+        lf.cluster = static_cast<int16_t>(cid);
+        lf.mins[0] = static_cast<int16_t>(std::clamp(box.mins.x, -32767.0, 32767.0));
+        lf.mins[1] = static_cast<int16_t>(std::clamp(box.mins.y, -32767.0, 32767.0));
+        lf.mins[2] = static_cast<int16_t>(std::clamp(box.mins.z, -32767.0, 32767.0));
+        lf.maxs[0] = static_cast<int16_t>(std::clamp(box.maxs.x, -32767.0, 32767.0));
+        lf.maxs[1] = static_cast<int16_t>(std::clamp(box.maxs.y, -32767.0, 32767.0));
+        lf.maxs[2] = static_cast<int16_t>(std::clamp(box.maxs.z, -32767.0, 32767.0));
+        lf.firstleafface = 0;
+        lf.numleaffaces = static_cast<uint16_t>(leaffaces.size());
+        lf.firstleafbrush = 0;
+        lf.numleafbrushes = static_cast<uint16_t>(leafbrushes.size());
+        int32_t leaf_idx = static_cast<int32_t>(leafs.size());
+        leafs.push_back(lf);
+        return -(leaf_idx + 1);
+      }
+
+      const auto &sp = smart_planes[p_idx];
+      BspPlane bp{};
+      bp.normal[0] = (sp.axis == 0) ? 1.0f : 0.0f;
+      bp.normal[1] = (sp.axis == 1) ? 1.0f : 0.0f;
+      bp.normal[2] = (sp.axis == 2) ? 1.0f : 0.0f;
+      bp.dist = static_cast<float>(sp.coord);
+      int32_t pnum = static_cast<int32_t>(planes.size());
+      planes.push_back(bp);
+
+      BBox front = box, back = box;
+      if (sp.axis == 0) {
+        front.mins.x = sp.coord;
+        back.maxs.x = sp.coord;
+      } else if (sp.axis == 1) {
+        front.mins.y = sp.coord;
+        back.maxs.y = sp.coord;
+      } else {
+        front.mins.z = sp.coord;
+        back.maxs.z = sp.coord;
+      }
+
+      int32_t node_idx = static_cast<int32_t>(nodes.size());
+      nodes.push_back(BspNode{});
+      nodes[node_idx].planenum = pnum;
+      nodes[node_idx].firstface = 0;
+      nodes[node_idx].numfaces = static_cast<uint16_t>(faces.size());
+      int32_t c0 = build_node(front, p_idx + 1);
+      int32_t c1 = build_node(back, p_idx + 1);
+      nodes[node_idx].children[0] = c0;
+      nodes[node_idx].children[1] = c1;
+      return node_idx;
+    };
+
+    build_node(world_bounds, 0);
+    num_clusters = static_cast<int>(cells.size());
+
+    // Emit PRT1 visleaf portals between all adjacent cluster cells!
+    for (size_t i = 0; i < cells.size(); ++i) {
+      for (size_t j = i + 1; j < cells.size(); ++j) {
+        const BBox &a = cells[i].box;
+        const BBox &b = cells[j].box;
+        for (int ax = 0; ax < 3; ++ax) {
+          double a0 = (ax == 0) ? a.mins.x : ((ax == 1) ? a.mins.y : a.mins.z);
+          double a1 = (ax == 0) ? a.maxs.x : ((ax == 1) ? a.maxs.y : a.maxs.z);
+          double b0 = (ax == 0) ? b.mins.x : ((ax == 1) ? b.mins.y : b.mins.z);
+          double b1 = (ax == 0) ? b.maxs.x : ((ax == 1) ? b.maxs.y : b.maxs.z);
+          double plane_c = 0.0;
+          if (std::abs(a1 - b0) < 1.0) plane_c = a1;
+          else if (std::abs(b1 - a0) < 1.0) plane_c = b1;
+          else continue;
+
+          int u = (ax + 1) % 3, v = (ax + 2) % 3;
+          double u0 = std::max(u == 0 ? a.mins.x : (u == 1 ? a.mins.y : a.mins.z),
+                               u == 0 ? b.mins.x : (u == 1 ? b.mins.y : b.mins.z));
+          double u1 = std::min(u == 0 ? a.maxs.x : (u == 1 ? a.maxs.y : a.maxs.z),
+                               u == 0 ? b.maxs.x : (u == 1 ? b.maxs.y : b.maxs.z));
+          double v0 = std::max(v == 0 ? a.mins.x : (v == 1 ? a.mins.y : a.mins.z),
+                               v == 0 ? b.mins.x : (v == 1 ? b.mins.y : b.mins.z));
+          double v1 = std::min(v == 0 ? a.maxs.x : (v == 1 ? a.maxs.y : a.maxs.z),
+                               v == 0 ? b.maxs.x : (v == 1 ? b.maxs.y : b.maxs.z));
+          if (u1 - u0 < 8.0 || v1 - v0 < 8.0) continue;
+
+          auto mk = [&](double uc, double vc) {
+            double c[3];
+            c[ax] = plane_c;
+            c[u] = uc;
+            c[v] = vc;
+            std::ostringstream os;
+            os << "(" << c[0] << " " << c[1] << " " << c[2] << ")";
+            return os.str();
+          };
+          std::ostringstream pl;
+          pl << "4 " << cells[i].cluster_id << " " << cells[j].cluster_id << " "
+             << mk(u0, v0) << " " << mk(u1, v0) << " " << mk(u1, v1) << " " << mk(u0, v1);
+          portal_lines.push_back(pl.str());
+        }
+      }
+    }
+
+    std::cout << "[SmartHint] Injected " << smart_planes.size() << " smart hint plane(s) -> "
+              << num_clusters << " visleaf cluster(s), " << portal_lines.size() << " portal(s)\n";
+  }
 
   std::vector<BspModel> models(1);
   if (world_bounds.valid()) {
@@ -415,10 +658,13 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  // Write PRT1 portal file for vvis
+  // Write PRT1 portal file for vvis & 3D Load Portal File (.prt) inspection
   {
     std::ofstream pfs(prt_p, std::ios::trunc);
-    pfs << "PRT1\n1\n0\n";
+    pfs << "PRT1\n" << num_clusters << "\n" << portal_lines.size() << "\n";
+    for (const auto &pl : portal_lines) {
+      pfs << pl << "\n";
+    }
   }
 
   std::cout << "Writing " << bsp_p.string() << " (" << world_brushes.size() << " world brushes, "

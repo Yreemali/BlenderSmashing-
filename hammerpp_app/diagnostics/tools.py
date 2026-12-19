@@ -104,6 +104,11 @@ class HAMMERPP_OT_run_map(bpy.types.Operator):
         default="DEFAULT",
     )
     run_vbsp: bpy.props.BoolProperty(name="Run VBSP", default=True)
+    smart_hint: bpy.props.BoolProperty(
+        name="Smart Auto-Hint Visleaf Optimizer (-smarthint)",
+        description="Analyze walls/rooflines in C++20 vbsp to inject optimal visleaf split planes & .prt portals",
+        default=True,
+    )
     run_vvis: bpy.props.BoolProperty(name="Run VVIS", default=True)
     run_vrad: bpy.props.BoolProperty(name="Run VRAD", default=True)
     extra_args: bpy.props.StringProperty(
@@ -133,7 +138,8 @@ class HAMMERPP_OT_run_map(bpy.types.Operator):
             steps.append(("vbsp", [os.path.join(_COMPILER_DIR, f"vbsp{exe_ext}"), "-onlyents", *extra, vmf_path]))
         else:
             if self.run_vbsp:
-                steps.append(("vbsp", [os.path.join(_COMPILER_DIR, f"vbsp{exe_ext}"), *extra, vmf_path]))
+                bsp_flags = ["-smarthint"] if self.smart_hint else []
+                steps.append(("vbsp", [os.path.join(_COMPILER_DIR, f"vbsp{exe_ext}"), *bsp_flags, *extra, vmf_path]))
             if self.run_vvis:
                 vis_flags = ["-fast"] if self.preset == "FAST" else []
                 steps.append(("vvis", [os.path.join(_COMPILER_DIR, f"vvis{exe_ext}"), *vis_flags, *extra, vmf_path]))

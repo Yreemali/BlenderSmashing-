@@ -64,6 +64,9 @@ class HAMMERPP_MT_map(bpy.types.Menu):
         layout.operator("hammerpp.load_portalfile", text="Load Portal File (.prt)", icon="MESH_GRID")
         layout.operator("hammerpp.unload_portalfile", text="Unload Portal File")
         layout.separator()
+        layout.operator("hammerpp.smart_auto_hint", text="Smart Auto-Hint Optimizer...", icon="MOD_WIREFRAME")
+        layout.operator("hammerpp.clear_auto_hints", text="Clear Auto-Hints", icon="X")
+        layout.separator()
         layout.operator("hammerpp.map_properties", text="Map Properties (worldspawn)")
 
 
