@@ -156,8 +156,19 @@ def _bind_hammerpp_viewport_keys(km):
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("view3d.move", "LEFTMOUSE", "PRESS", key_modifier="SPACE")))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("view3d.move", "RIGHTMOUSE", "PRESS", key_modifier="SPACE")))
 
-    # 5. Interactive MapTools mouse handlers (pass through unless matching tool is active)
+    # 5. Interactive MapTools & 3D Transform Gizmo LMB Press (passes through if not hitting a gizmo arrow!)
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.gizmo_drag_3d", "LEFTMOUSE", "PRESS")))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.interactive_block_drag", "LEFTMOUSE", "PRESS")))
+    # Hotkey Transform: G = Move, R = Rotate, Alt+S = Scale (with X/Y/Z axis lock!)
+    kmi_mv = km.keymap_items.new("hammerpp.hotkey_transform", "G", "PRESS")
+    kmi_mv.properties.mode = "MOVE"
+    _ADDON_KEYMAPS.append((km, kmi_mv))
+    kmi_rt = km.keymap_items.new("hammerpp.hotkey_transform", "R", "PRESS")
+    kmi_rt.properties.mode = "ROTATE"
+    _ADDON_KEYMAPS.append((km, kmi_rt))
+    kmi_sc = km.keymap_items.new("hammerpp.hotkey_transform", "S", "PRESS", alt=True)
+    kmi_sc.properties.mode = "SCALE"
+    _ADDON_KEYMAPS.append((km, kmi_sc))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.interactive_clip_2d", "LEFTMOUSE", "PRESS")))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.place_decal_or_overlay", "LEFTMOUSE", "PRESS")))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.place_entity", "LEFTMOUSE", "PRESS")))

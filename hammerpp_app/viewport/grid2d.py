@@ -527,6 +527,16 @@ def _draw_viewport_corner_label():
                         blf.position(font_id, sx0, sy0 - 14.0, 0.0)
                         blf.draw(font_id, cls_lbl)
 
+    # Live 3D Gizmo / Hotkey Transform HUD indicator (Move / Rotate / Scale readout!)
+    from ..tools import geometry_plus as _gp_hud
+    hud_txt = _gp_hud.get_gizmo_state().get("hud_text", "")
+    if hud_txt:
+        blf.size(font_id, 15)
+        tw, _ = blf.dimensions(font_id, hud_txt)
+        blf.color(font_id, 1.0, 0.95, 0.20, 1.0)
+        blf.position(font_id, (region.width - tw) * 0.5, region.height - 30.0, 0.0)
+        blf.draw(font_id, hud_txt)
+
     # Active Gap / Hole Finder callout label in 3D & 2D
     from ..tools import gap_finder as _gf
     gaps = _gf.get_gaps()

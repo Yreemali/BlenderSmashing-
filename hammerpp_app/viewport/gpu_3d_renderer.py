@@ -1256,7 +1256,15 @@ def _draw_hammerpp_3d_viewport():
     # Pass 4: Authentic Hammer++ Selection (cached VRAM batches — ZERO per-frame allocations!)
     from . import gpu_2d_renderer as _g2d
     sel_objs = [o for o in _g2d.get_selected_objects(context) if o.type == "MESH"]
-    sel_key = tuple((o.as_pointer(), tuple(round(c, 2) for c in o.location)) for o in sel_objs[:64])
+    sel_key = tuple(
+        (
+            o.as_pointer(),
+            tuple(round(c, 2) for c in o.location),
+            tuple(round(c, 3) for c in o.rotation_euler),
+            tuple(round(c, 3) for c in o.scale),
+        )
+        for o in sel_objs[:64]
+    )
     if sel_key != _SEL_CACHE_KEY:
         _rebuild_selection_batches(sel_objs)
         _SEL_CACHE_KEY = sel_key
@@ -1279,7 +1287,7 @@ def _draw_hammerpp_3d_viewport():
             gpu.state.line_width_set(1.6)
             sel_sh.uniform_float("color", (1.0, 0.95, 0.20, 0.96))
             _SEL_BBOX_BATCH.draw(sel_sh)
-        if _SEL_AXIS_BATCHES:
+        if _SEL_AXIS_BATCHES and not getattr(st, "show_3d_gizmo", True):
             gpu.state.depth_test_set("NONE")
             gpu.state.line_width_set(2.0)
             for col_a, ab in _SEL_AXIS_BATCHES:
@@ -1295,27 +1303,32 @@ def _draw_hammerpp_3d_viewport():
         _ie.draw_multi_cordon_overlay(scene, _get_shader_sel())
     _hpo.draw_parity_3d_overlays(_get_shader_sel())
 
-    # Interactive 3D Transform Gizmo (when show_3d_gizmo is ON and objects are selected)
-    if getattr(st, "show_3d_gizmo", False) and sel_objs:
+    # Interactive 3D Transform Gizmo (single unified set of RGB X/Y/Z arrows + active drag guide line)
+    if getattr(st, "show_3d_gizmo", True) and sel_objs:
         from ..tools import geometry_plus as _gp
         from mathutils import Vector as _GVec
-        g_center, g_axes = _gp._gizmo_origin_and_axes(sel_objs, _gp.get_gizmo_state()["local"])
+        gstate = _gp.get_gizmo_state()
+        g_center, g_axes = _gp._gizmo_origin_and_axes(sel_objs, gstate["local"])
         fwd_g = r3d.view_rotation @ _GVec((0.0, 0.0, -1.0))
         eye_g = r3d.view_location - fwd_g * r3d.view_distance
         arm = max(24.0, (g_center - eye_g).length * 0.16)
-        act_ax = _gp.get_gizmo_state()["axis"]
+        act_ax = gstate["axis"]
         sel_sh = _get_shader_sel()
         sel_sh.bind()
         gpu.state.depth_test_set("NONE")
         gpu.state.blend_set("ALPHA")
+        if gstate.get("guide_line") is not None:
+            gpu.state.line_width_set(1.5)
+            sel_sh.uniform_float("color", (1.0, 0.96, 0.20, 0.72))
+            batch_for_shader(sel_sh, "LINES", {"pos": list(gstate["guide_line"])}).draw(sel_sh)
         cols = ((1.0, 0.18, 0.18, 1.0), (0.18, 1.0, 0.25, 1.0), (0.22, 0.55, 1.0, 1.0))
         for ax_i, ax_v in enumerate(g_axes):
             tip = g_center + ax_v * arm
             col = (1.0, 0.96, 0.15, 1.0) if ax_i == act_ax else cols[ax_i]
-            gpu.state.line_width_set(4.0 if ax_i == act_ax else 3.0)
+            gpu.state.line_width_set(4.5 if ax_i == act_ax else 3.0)
             sel_sh.uniform_float("color", col)
             batch_for_shader(sel_sh, "LINES", {"pos": [tuple(g_center), tuple(tip)]}).draw(sel_sh)
-            gpu.state.point_size_set(10.0 if ax_i == act_ax else 8.0)
+            gpu.state.point_size_set(12.0 if ax_i == act_ax else 9.0)
             batch_for_shader(sel_sh, "POINTS", {"pos": [tuple(tip)]}).draw(sel_sh)
         gpu.state.point_size_set(1.0)
 

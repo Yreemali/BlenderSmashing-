@@ -36,6 +36,8 @@ _CLIP3_ACTIVE = False
 _GIZMO_ACTIVE_AXIS = -1      # -1 none, 0 X, 1 Y, 2 Z
 _GIZMO_MODE = "MOVE"         # "MOVE", "ROTATE", "SCALE"
 _GIZMO_LOCAL = False
+_GIZMO_HUD_TEXT = ""         # live drag indicator shown in 3D viewport!
+_GIZMO_GUIDE_LINE = None     # (p0_tuple, p1_tuple) along active drag axis
 
 
 def get_polygon_preview():
@@ -57,6 +59,8 @@ def get_gizmo_state():
         "axis": _GIZMO_ACTIVE_AXIS,
         "mode": _GIZMO_MODE,
         "local": _GIZMO_LOCAL,
+        "hud_text": _GIZMO_HUD_TEXT,
+        "guide_line": _GIZMO_GUIDE_LINE,
     }
 
 
@@ -593,10 +597,27 @@ class HAMMERPP_OT_clip_3point(bpy.types.Operator):
 # ==================== 4. INTERACTIVE 3D TRANSFORM GIZMO ====================
 
 def _gizmo_origin_and_axes(sel, local: bool = False):
-    center = Vector((0.0, 0.0, 0.0))
+    """Compute exact bounding-box center of selection so the 3D gizmo is centered cleanly on the object."""
+    mn = [1e18, 1e18, 1e18]
+    mx = [-1e18, -1e18, -1e18]
     for o in sel:
-        center += o.matrix_world.translation
-    center /= max(1, len(sel))
+        if o.type == "MESH" and o.data is not None:
+            mw = o.matrix_world
+            for c in o.bound_box:
+                wc = mw @ Vector(c)
+                for ax in range(3):
+                    if wc[ax] < mn[ax]: mn[ax] = wc[ax]
+                    if wc[ax] > mx[ax]: mx[ax] = wc[ax]
+        else:
+            t = o.matrix_world.translation
+            for ax in range(3):
+                if t[ax] < mn[ax]: mn[ax] = t[ax]
+                if t[ax] > mx[ax]: mx[ax] = t[ax]
+    if mn[0] < 1e17:
+        center = Vector(((mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (mn[2] + mx[2]) * 0.5))
+    else:
+        center = Vector((0.0, 0.0, 0.0))
+
     if local and len(sel) == 1:
         rot = sel[0].matrix_world.to_3x3().normalized()
         axes = (rot @ Vector((1, 0, 0)), rot @ Vector((0, 1, 0)), rot @ Vector((0, 0, 1)))
@@ -651,19 +672,30 @@ class HAMMERPP_OT_gizmo_drag_3d(bpy.types.Operator):
     bl_description = "Drag RGB 3D Gizmo axes to Move, Rotate, or Scale selection in 3D viewport"
     bl_options = {"UNDO"}
 
-    axis: bpy.props.IntProperty(default=0, min=0, max=2)
+    axis: bpy.props.IntProperty(default=-1, min=-1, max=2)
 
     def invoke(self, context, event):
-        global _GIZMO_ACTIVE_AXIS
-        sel = [o for o in context.view_layer.objects if o.select_get()]
-        if not sel or context.region_data is None or context.region_data.view_perspective != "PERSP":
-            return {"CANCELLED"}
+        global _GIZMO_ACTIVE_AXIS, _GIZMO_HUD_TEXT, _GIZMO_GUIDE_LINE
+        st = context.scene.hammerpp
+        if not getattr(st, "show_3d_gizmo", True) or st.active_tool != "SELECT":
+            return {"PASS_THROUGH"}
+        if context.region_data is None or context.region_data.view_perspective != "PERSP":
+            return {"PASS_THROUGH"}
+        sel = [o for o in context.view_layer.objects if o is not None and o.select_get()]
+        if not sel:
+            return {"PASS_THROUGH"}
+
+        ax = self.axis if self.axis >= 0 else hit_test_gizmo_axis(context, event.mouse_region_x, event.mouse_region_y)
+        if ax < 0:
+            return {"PASS_THROUGH"}
+
+        self._axis = ax
         self._sel = sel
         self._orig_locs = [o.location.copy() for o in sel]
         self._orig_rots = [o.rotation_euler.copy() for o in sel]
         self._orig_scales = [o.scale.copy() for o in sel]
         self._center, self._axes = _gizmo_origin_and_axes(sel, _GIZMO_LOCAL)
-        self._axis_vec = self._axes[self.axis]
+        self._axis_vec = self._axes[ax]
         self._start_mouse = Vector((event.mouse_region_x, event.mouse_region_y))
 
         p0 = view3d_utils.location_3d_to_region_2d(context.region, context.region_data, self._center)
@@ -676,29 +708,36 @@ class HAMMERPP_OT_gizmo_drag_3d(bpy.types.Operator):
             self._screen_dir = d.normalized()
             self._hu_per_px = 64.0 / d.length
 
-        _GIZMO_ACTIVE_AXIS = self.axis
+        _GIZMO_ACTIVE_AXIS = ax
+        _GIZMO_GUIDE_LINE = (tuple(self._center - self._axis_vec * 2048.0), tuple(self._center + self._axis_vec * 2048.0))
+        _GIZMO_HUD_TEXT = f"{_GIZMO_MODE} {'XYZ'[ax]}: 0"
         context.window_manager.modal_handler_add(self)
         context.workspace.status_text_set(
-            f"3D Gizmo ({_GIZMO_MODE} {'XYZ'[self.axis]})  |  [G] Move   [R] Rotate   [S] Scale   [L] Local/Global   [LMB Release] Apply"
+            f"3D Gizmo ({_GIZMO_MODE} {'XYZ'[ax]})  |  [G] Move   [R] Rotate   [S] Scale   [L] Local/Global   [Alt] Free   [LMB Release] Apply"
         )
+        _tag_all_3d(context)
         return {"RUNNING_MODAL"}
 
+    def _end(self, context):
+        global _GIZMO_ACTIVE_AXIS, _GIZMO_HUD_TEXT, _GIZMO_GUIDE_LINE
+        _GIZMO_ACTIVE_AXIS = -1
+        _GIZMO_HUD_TEXT = ""
+        _GIZMO_GUIDE_LINE = None
+        context.workspace.status_text_set(None)
+        _invalidate_render_caches(context)
+
     def modal(self, context, event):
-        global _GIZMO_ACTIVE_AXIS, _GIZMO_MODE, _GIZMO_LOCAL
-        if event.type == "ESC" and event.value == "PRESS":
+        global _GIZMO_MODE, _GIZMO_LOCAL, _GIZMO_HUD_TEXT
+        if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
             for o, l, r, s in zip(self._sel, self._orig_locs, self._orig_rots, self._orig_scales):
                 o.location = l
                 o.rotation_euler = r
                 o.scale = s
-            _GIZMO_ACTIVE_AXIS = -1
-            context.workspace.status_text_set(None)
-            _invalidate_render_caches(context)
+            self._end(context)
             return {"CANCELLED"}
 
         if event.type == "LEFTMOUSE" and event.value == "RELEASE":
-            _GIZMO_ACTIVE_AXIS = -1
-            context.workspace.status_text_set(None)
-            _invalidate_render_caches(context)
+            self._end(context)
             return {"FINISHED"}
 
         if event.type == "G" and event.value == "PRESS":
@@ -715,6 +754,7 @@ class HAMMERPP_OT_gizmo_drag_3d(bpy.types.Operator):
             delta_px = (cur - self._start_mouse).dot(self._screen_dir)
             st = context.scene.hammerpp
             g = max(1.0, float(st.grid_size))
+            ax_ch = "XYZ"[self._axis]
 
             if _GIZMO_MODE == "MOVE":
                 dist = delta_px * self._hu_per_px
@@ -723,6 +763,7 @@ class HAMMERPP_OT_gizmo_drag_3d(bpy.types.Operator):
                 off = self._axis_vec * dist
                 for o, l in zip(self._sel, self._orig_locs):
                     o.location = l + off
+                _GIZMO_HUD_TEXT = f"Move {ax_ch}: {dist:+.1f} HU"
             elif _GIZMO_MODE == "ROTATE":
                 deg = delta_px * 0.5
                 if st.snap_to_grid and not event.alt:
@@ -730,14 +771,139 @@ class HAMMERPP_OT_gizmo_drag_3d(bpy.types.Operator):
                 rad = math.radians(deg)
                 for o, r in zip(self._sel, self._orig_rots):
                     nr = r.copy()
-                    nr[self.axis] += rad
+                    nr[self._axis] += rad
                     o.rotation_euler = nr
+                _GIZMO_HUD_TEXT = f"Rotate {ax_ch}: {deg:+.1f}°"
             elif _GIZMO_MODE == "SCALE":
                 fac = max(0.1, 1.0 + delta_px * 0.005)
+                if st.snap_to_grid and not event.alt:
+                    fac = max(0.125, round(fac * 8.0) / 8.0)
                 for o, s in zip(self._sel, self._orig_scales):
                     ns = s.copy()
-                    ns[self.axis] = s[self.axis] * fac
+                    ns[self._axis] = s[self._axis] * fac
                     o.scale = ns
+                _GIZMO_HUD_TEXT = f"Scale {ax_ch}: {fac:.2f}x"
+
+            _invalidate_render_caches(context)
+            return {"RUNNING_MODAL"}
+
+        return {"RUNNING_MODAL"}
+
+
+class HAMMERPP_OT_hotkey_transform(bpy.types.Operator):
+    """Hotkey Move (G), Rotate (R), or Scale (Alt+S) for selected objects with X/Y/Z axis lock & live HUD."""
+    bl_idname = "hammerpp.hotkey_transform"
+    bl_label = "Transform Selected (G / R / Alt+S)"
+    bl_description = "Interactively Move (G), Rotate (R), or Scale (Alt+S) selected objects (press X/Y/Z to lock axis)"
+    bl_options = {"UNDO"}
+
+    mode: bpy.props.EnumProperty(
+        items=[("MOVE", "Move", ""), ("ROTATE", "Rotate", ""), ("SCALE", "Scale", "")],
+        default="MOVE",
+    )
+
+    def invoke(self, context, event):
+        global _GIZMO_ACTIVE_AXIS, _GIZMO_HUD_TEXT, _GIZMO_GUIDE_LINE
+        sel = [o for o in context.view_layer.objects if o is not None and o.select_get()]
+        if not sel or context.region_data is None:
+            return {"PASS_THROUGH"}
+        self._sel = sel
+        self._orig_locs = [o.location.copy() for o in sel]
+        self._orig_rots = [o.rotation_euler.copy() for o in sel]
+        self._orig_scales = [o.scale.copy() for o in sel]
+        self._center, _ = _gizmo_origin_and_axes(sel, False)
+        self._start_mouse = Vector((event.mouse_region_x, event.mouse_region_y))
+        self._lock_axis = -1  # -1 free/Z, 0 X, 1 Y, 2 Z
+        self._r3d = context.region_data
+        self._region = context.region
+
+        _GIZMO_ACTIVE_AXIS = -1
+        _GIZMO_GUIDE_LINE = None
+        _GIZMO_HUD_TEXT = f"{self.mode} (press X/Y/Z to lock axis)"
+        context.window_manager.modal_handler_add(self)
+        context.workspace.status_text_set(
+            f"{self.mode}  |  [X / Y / Z] Lock Axis   [Alt] Free   [LMB / Enter] Confirm   [RMB / ESC] Cancel"
+        )
+        _tag_all_3d(context)
+        return {"RUNNING_MODAL"}
+
+    def _end(self, context):
+        global _GIZMO_ACTIVE_AXIS, _GIZMO_HUD_TEXT, _GIZMO_GUIDE_LINE
+        _GIZMO_ACTIVE_AXIS = -1
+        _GIZMO_HUD_TEXT = ""
+        _GIZMO_GUIDE_LINE = None
+        context.workspace.status_text_set(None)
+        _invalidate_render_caches(context)
+
+    def modal(self, context, event):
+        global _GIZMO_ACTIVE_AXIS, _GIZMO_HUD_TEXT, _GIZMO_GUIDE_LINE
+        if event.type in {"ESC", "RIGHTMOUSE"} and event.value == "PRESS":
+            for o, l, r, s in zip(self._sel, self._orig_locs, self._orig_rots, self._orig_scales):
+                o.location = l
+                o.rotation_euler = r
+                o.scale = s
+            self._end(context)
+            return {"CANCELLED"}
+
+        if event.type in {"LEFTMOUSE", "RET", "NUMPAD_ENTER"} and event.value == "PRESS":
+            self._end(context)
+            return {"FINISHED"}
+
+        if event.type in {"X", "Y", "Z"} and event.value == "PRESS":
+            ax = {"X": 0, "Y": 1, "Z": 2}[event.type]
+            self._lock_axis = -1 if self._lock_axis == ax else ax
+            _GIZMO_ACTIVE_AXIS = self._lock_axis
+            if self._lock_axis >= 0:
+                av = Vector((1 if ax == 0 else 0, 1 if ax == 1 else 0, 1 if ax == 2 else 0))
+                _GIZMO_GUIDE_LINE = (tuple(self._center - av * 2048.0), tuple(self._center + av * 2048.0))
+            else:
+                _GIZMO_GUIDE_LINE = None
+            _tag_all_3d(context)
+            return {"RUNNING_MODAL"}
+
+        if event.type == "MOUSEMOVE":
+            st = context.scene.hammerpp
+            g = max(1.0, float(st.grid_size))
+            dx = event.mouse_region_x - self._start_mouse.x
+            dy = event.mouse_region_y - self._start_mouse.y
+
+            if self.mode == "MOVE":
+                p0 = view3d_utils.region_2d_to_location_3d(self._region, self._r3d, self._start_mouse, self._center)
+                p1 = view3d_utils.region_2d_to_location_3d(self._region, self._r3d, (event.mouse_region_x, event.mouse_region_y), self._center)
+                off = p1 - p0
+                if self._lock_axis >= 0:
+                    off = Vector((off.x if self._lock_axis == 0 else 0.0,
+                                  off.y if self._lock_axis == 1 else 0.0,
+                                  off.z if self._lock_axis == 2 else 0.0))
+                if st.snap_to_grid and not event.alt:
+                    off = Vector((round(off.x / g) * g, round(off.y / g) * g, round(off.z / g) * g))
+                for o, l in zip(self._sel, self._orig_locs):
+                    o.location = l + off
+                _GIZMO_HUD_TEXT = f"Move: ({off.x:+.0f}, {off.y:+.0f}, {off.z:+.0f}) HU"
+            elif self.mode == "ROTATE":
+                ax = self._lock_axis if self._lock_axis >= 0 else 2
+                deg = dx * 0.5
+                if st.snap_to_grid and not event.alt:
+                    deg = round(deg / 15.0) * 15.0
+                rad = math.radians(deg)
+                for o, r in zip(self._sel, self._orig_rots):
+                    nr = r.copy()
+                    nr[ax] += rad
+                    o.rotation_euler = nr
+                _GIZMO_HUD_TEXT = f"Rotate {'XYZ'[ax]}: {deg:+.1f}°"
+            elif self.mode == "SCALE":
+                fac = max(0.1, 1.0 + (dx + dy) * 0.004)
+                if st.snap_to_grid and not event.alt:
+                    fac = max(0.125, round(fac * 8.0) / 8.0)
+                for o, s in zip(self._sel, self._orig_scales):
+                    if self._lock_axis >= 0:
+                        ns = s.copy()
+                        ns[self._lock_axis] = s[self._lock_axis] * fac
+                        o.scale = ns
+                    else:
+                        o.scale = s * fac
+                ax_s = "XYZ"[self._lock_axis] if self._lock_axis >= 0 else "ALL"
+                _GIZMO_HUD_TEXT = f"Scale {ax_s}: {fac:.2f}x"
 
             _invalidate_render_caches(context)
             return {"RUNNING_MODAL"}
@@ -1086,6 +1252,7 @@ CLASSES = (
     HAMMERPP_OT_merge_brushes,
     HAMMERPP_OT_clip_3point,
     HAMMERPP_OT_gizmo_drag_3d,
+    HAMMERPP_OT_hotkey_transform,
     HAMMERPP_OT_gizmo_set_mode,
     HAMMERPP_OT_propper_export,
     HAMMERPP_OT_disp_paint_alpha_3d,

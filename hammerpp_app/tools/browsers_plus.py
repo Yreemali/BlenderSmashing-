@@ -582,29 +582,51 @@ def apply_saved_keybindings():
 
 
 class HAMMERPP_OT_rebind_single_key(bpy.types.Operator):
+    """Live Press-Any-Key shortcut rebind (just click and press the new key + optional Ctrl/Shift/Alt)."""
     bl_idname = "hammerpp.rebind_single_key"
     bl_label = "Rebind Shortcut"
 
     op_idname: bpy.props.StringProperty()
-    key_type: bpy.props.StringProperty(name="Key (e.g. F, G, M, F7)", default="F")
+    key_type: bpy.props.StringProperty(name="Key", default="")
     ctrl: bpy.props.BoolProperty(name="Ctrl", default=False)
     shift: bpy.props.BoolProperty(name="Shift", default=False)
     alt: bpy.props.BoolProperty(name="Alt", default=False)
 
+    _MOD_KEYS = {
+        "LEFT_CTRL", "RIGHT_CTRL", "LEFT_SHIFT", "RIGHT_SHIFT",
+        "LEFT_ALT", "RIGHT_ALT", "OSKEY", "MOUSEMOVE", "INBETWEEN_MOUSEMOVE",
+        "TIMER", "TIMER0", "TIMER1", "TIMER2", "NONE",
+    }
+
     def invoke(self, context, event):
-        from .. import keymap as _km
-        for _km_obj, kmi in getattr(_km, "_ADDON_KEYMAPS", []):
-            if kmi.idname == self.op_idname:
-                self.key_type = kmi.type
-                self.ctrl = kmi.ctrl
-                self.shift = kmi.shift
-                self.alt = kmi.alt
-                break
-        return context.window_manager.invoke_props_dialog(self, width=320)
+        if bpy.app.background:
+            return self.execute(context)
+        context.window_manager.modal_handler_add(self)
+        short = self.op_idname.replace("hammerpp.", "")
+        context.workspace.status_text_set(
+            f"REBIND '{short}': Press ANY key (+ optional Ctrl/Shift/Alt)...  [ESC] Cancel"
+        )
+        return {"RUNNING_MODAL"}
+
+    def modal(self, context, event):
+        if event.type == "ESC" and event.value == "PRESS":
+            context.workspace.status_text_set(None)
+            self.report({"INFO"}, "Rebind cancelled")
+            return {"CANCELLED"}
+        if event.value == "PRESS" and event.type not in self._MOD_KEYS:
+            self.key_type = event.type
+            self.ctrl = event.ctrl
+            self.shift = event.shift
+            self.alt = event.alt
+            context.workspace.status_text_set(None)
+            return self.execute(context)
+        return {"RUNNING_MODAL"}
 
     def execute(self, context):
         from .. import keymap as _km
         key_up = self.key_type.strip().upper()
+        if not key_up:
+            return {"CANCELLED"}
         changed = False
         for _km_obj, kmi in getattr(_km, "_ADDON_KEYMAPS", []):
             if kmi.idname == self.op_idname:
@@ -621,7 +643,8 @@ class HAMMERPP_OT_rebind_single_key(bpy.types.Operator):
             data = _load_custom_keybindings()
             data[self.op_idname] = {"type": key_up, "ctrl": self.ctrl, "shift": self.shift, "alt": self.alt}
             _save_custom_keybindings(data)
-            self.report({"INFO"}, f"Rebound {self.op_idname} -> {key_up}")
+            mods = "".join(m for m, on in (("Ctrl+", self.ctrl), ("Shift+", self.shift), ("Alt+", self.alt)) if on)
+            self.report({"INFO"}, f"Rebound {self.op_idname.replace('hammerpp.', '')} -> {mods}{key_up}")
         return {"FINISHED"}
 
 
@@ -643,10 +666,10 @@ class HAMMERPP_OT_reset_keybindings(bpy.types.Operator):
 
 
 class HAMMERPP_OT_keybinding_editor(bpy.types.Operator):
-    """Hammer++ Keybinding Editor: search, view, rebind, and reset all editor shortcuts."""
+    """Hammer++ Keybinding Editor: search, view, click to press-any-key rebind, and reset shortcuts."""
     bl_idname = "hammerpp.keybinding_editor"
     bl_label = "Keybinding Editor"
-    bl_description = "View and customize BlenderSmashing++ keyboard shortcuts"
+    bl_description = "View and customize BlenderSmashing++ keyboard shortcuts (click any key to rebind)"
 
     query: bpy.props.StringProperty(name="Filter", default="")
 
@@ -656,9 +679,11 @@ class HAMMERPP_OT_keybinding_editor(bpy.types.Operator):
     def draw(self, context):
         from .. import keymap as _km, i18n_ru
         layout = i18n_ru.wrap(self.layout)
+        layout.operator_context = "INVOKE_DEFAULT"
         top = layout.row(align=True)
         top.prop(self, "query", text="", icon="VIEWZOOM")
         top.operator("hammerpp.reset_keybindings", text="Reset Defaults", icon="LOOP_BACK")
+        layout.label(text="Click any shortcut button, then press the new key on your keyboard:", icon="INFO")
 
         q = self.query.strip().lower()
         seen = set()
