@@ -580,14 +580,31 @@ int main(int argc, char **argv) {
     nodes[0].planenum = 0;
     nodes[0].children[0] = -2;  // leaf 1
     nodes[0].children[1] = -1;  // leaf 0
+    if (world_bounds.valid()) {
+      nodes[0].mins[0] = static_cast<int16_t>(std::clamp(world_bounds.mins.x, -32767.0, 32767.0));
+      nodes[0].mins[1] = static_cast<int16_t>(std::clamp(world_bounds.mins.y, -32767.0, 32767.0));
+      nodes[0].mins[2] = static_cast<int16_t>(std::clamp(world_bounds.mins.z, -32767.0, 32767.0));
+      nodes[0].maxs[0] = static_cast<int16_t>(std::clamp(world_bounds.maxs.x, -32767.0, 32767.0));
+      nodes[0].maxs[1] = static_cast<int16_t>(std::clamp(world_bounds.maxs.y, -32767.0, 32767.0));
+      nodes[0].maxs[2] = static_cast<int16_t>(std::clamp(world_bounds.maxs.z, -32767.0, 32767.0));
+    }
     nodes[0].firstface = 0;
-    nodes[0].numfaces = static_cast<uint16_t>(faces.size());
+    nodes[0].numfaces = 0;
+    nodes[0].area = 1;
 
     leafs.resize(2);
     leafs[0].contents = 1;
     leafs[0].cluster = -1;
+    leafs[0].area_flags = 0;
     leafs[1].contents = 0;
     leafs[1].cluster = 0;
+    leafs[1].area_flags = 1;
+    leafs[1].mins[0] = nodes[0].mins[0];
+    leafs[1].mins[1] = nodes[0].mins[1];
+    leafs[1].mins[2] = nodes[0].mins[2];
+    leafs[1].maxs[0] = nodes[0].maxs[0];
+    leafs[1].maxs[1] = nodes[0].maxs[1];
+    leafs[1].maxs[2] = nodes[0].maxs[2];
     leafs[1].firstleafface = 0;
     leafs[1].numleaffaces = static_cast<uint16_t>(leaffaces.size());
     leafs[1].firstleafbrush = 0;
@@ -622,6 +639,7 @@ int main(int argc, char **argv) {
         BspLeaf lf{};
         lf.contents = 0;
         lf.cluster = static_cast<int16_t>(cid);
+        lf.area_flags = 1;
         lf.mins[0] = static_cast<int16_t>(std::clamp(box.mins.x, -32767.0, 32767.0));
         lf.mins[1] = static_cast<int16_t>(std::clamp(box.mins.y, -32767.0, 32767.0));
         lf.mins[2] = static_cast<int16_t>(std::clamp(box.mins.z, -32767.0, 32767.0));
@@ -661,8 +679,15 @@ int main(int argc, char **argv) {
       int32_t node_idx = static_cast<int32_t>(nodes.size());
       nodes.push_back(BspNode{});
       nodes[node_idx].planenum = pnum;
+      nodes[node_idx].mins[0] = static_cast<int16_t>(std::clamp(box.mins.x, -32767.0, 32767.0));
+      nodes[node_idx].mins[1] = static_cast<int16_t>(std::clamp(box.mins.y, -32767.0, 32767.0));
+      nodes[node_idx].mins[2] = static_cast<int16_t>(std::clamp(box.mins.z, -32767.0, 32767.0));
+      nodes[node_idx].maxs[0] = static_cast<int16_t>(std::clamp(box.maxs.x, -32767.0, 32767.0));
+      nodes[node_idx].maxs[1] = static_cast<int16_t>(std::clamp(box.maxs.y, -32767.0, 32767.0));
+      nodes[node_idx].maxs[2] = static_cast<int16_t>(std::clamp(box.maxs.z, -32767.0, 32767.0));
       nodes[node_idx].firstface = 0;
-      nodes[node_idx].numfaces = static_cast<uint16_t>(faces.size());
+      nodes[node_idx].numfaces = 0;
+      nodes[node_idx].area = 1;
       int32_t c0 = build_node(front, p_idx + 1);
       int32_t c1 = build_node(back, p_idx + 1);
       nodes[node_idx].children[0] = c0;
@@ -749,8 +774,14 @@ int main(int argc, char **argv) {
   bsp.set_lump_vec(LUMP_MODELS, models);
   bsp.set_lump_vec(LUMP_LEAFFACES, leaffaces);
   bsp.set_lump_vec(LUMP_LEAFBRUSHES, leafbrushes);
+  std::vector<BspArea> areas(2);  // Area 0 sentinel + Area 1 world
+  std::vector<BspAreaPortal> areaportals(1);
+
   bsp.set_lump_vec(LUMP_BRUSHES, bsp_brushes);
   bsp.set_lump_vec(LUMP_BRUSHSIDES, bsp_brushsides);
+  bsp.set_lump_vec(LUMP_AREAS, areas);
+  bsp.set_lump_vec(LUMP_AREAPORTALS, areaportals);
+  bsp.set_lump_vec(LUMP_ORIGINALFACES, faces);
   bsp.lumps[LUMP_TEXDATA_STRING_DATA].assign(texdata_string_data.begin(), texdata_string_data.end());
   bsp.set_lump_vec(LUMP_TEXDATA_STRING_TABLE, texdata_string_table);
 

@@ -30,7 +30,10 @@ enum BspLumpId : size_t {
   LUMP_LEAFBRUSHES = 17,
   LUMP_BRUSHES = 18,
   LUMP_BRUSHSIDES = 19,
+  LUMP_AREAS = 20,
+  LUMP_AREAPORTALS = 21,
   LUMP_DISPINFO = 26,
+  LUMP_ORIGINALFACES = 27,
   LUMP_DISP_VERTS = 33,
   LUMP_TEXDATA_STRING_DATA = 43,
   LUMP_TEXDATA_STRING_TABLE = 44,
@@ -138,6 +141,19 @@ struct BspBrushSide {
   int16_t texinfo = 0;
   int16_t dispinfo = -1;
   int16_t bevel = 0;
+};
+
+struct BspArea {
+  int32_t numareaportals = 0;
+  int32_t firstareaportal = 0;
+};
+
+struct BspAreaPortal {
+  uint16_t m_PortalKey = 0;
+  uint16_t otherarea = 0;
+  uint16_t m_FirstClipPortalVert = 0;
+  uint16_t m_nClipPortalVerts = 0;
+  int32_t planenum = 0;
 };
 
 struct BspModel {
