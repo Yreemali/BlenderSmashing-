@@ -240,6 +240,7 @@ class HAMMERPP_MT_context_menu(bpy.types.Menu):
             layout.separator()
             layout.operator("hammerpp.quickhide_selected", text="QuickHide Selected   (H)", icon="HIDE_ON")
             layout.operator("hammerpp.color_picker", text="Color Picker...   (C)", icon="COLOR")
+            layout.operator("hammerpp.object_info", text="Object Information...", icon="INFO")
             layout.operator("hammerpp.object_properties", text="Properties   (Alt+Enter)", icon="PROPERTIES")
         else:
             layout.operator("hammerpp.safe_undo", text="Undo   (Ctrl+Z)", icon="LOOP_BACK")

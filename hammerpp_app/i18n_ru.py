@@ -220,6 +220,8 @@ _RU_STRINGS = {
     "Sound Browser...": "Браузер звуков...",
     "Color Picker (C)...": "Палитра цветов (C)...",
     "Color Picker...   (C)": "Палитра цветов...   (C)",
+    "Object Information...": "Сведения об объекте...",
+    "Object Information": "Сведения об объекте",
     "Keybinding Editor...": "Редактор горячих клавиш...",
     "Reset Defaults": "Сбросить по умолч.",
     "Map Color Palette (VMF):": "Палитра карты (VMF):",

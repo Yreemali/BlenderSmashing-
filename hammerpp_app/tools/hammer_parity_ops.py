@@ -662,6 +662,99 @@ class HAMMERPP_OT_recover_autosave(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class HAMMERPP_OT_object_info(bpy.types.Operator):
+    """Show detailed Source Engine information for the selected object (coords, HU size, materials, FGD, KeyValues)."""
+    bl_idname = "hammerpp.object_info"
+    bl_label = "Object Information"
+    bl_description = "Display detailed coordinates, HU dimensions, geometry stats, materials, VisGroups, and KeyValues"
+
+    def invoke(self, context, event):
+        sel = [o for o in context.view_layer.objects if o is not None and o.select_get()]
+        obj = context.active_object if (context.active_object and context.active_object.select_get()) else (sel[0] if sel else None)
+        if obj is None:
+            self.report({"WARNING"}, "No object selected")
+            return {"CANCELLED"}
+        self._obj_name = obj.name
+        return context.window_manager.invoke_props_dialog(self, width=480)
+
+    def draw(self, context):
+        from .. import fgd_parser, i18n_ru
+        layout = i18n_ru.wrap(self.layout)
+        obj = bpy.data.objects.get(self._obj_name)
+        if obj is None:
+            layout.label(text="Object no longer exists", icon="ERROR")
+            return
+
+        cls_name = obj.get("source_classname", "") or "worldspawn"
+        stype = obj.get("source_type", "object")
+        sid = obj.get("source_id", 0)
+        finfo = fgd_parser.get_class_info(cls_name)
+
+        box = layout.box()
+        col = box.column(align=True)
+        col.label(text=f"Object: {obj.name}   [ID: {sid}]", icon="INFO")
+        col.label(text=f"Class: {cls_name}   ({stype})")
+        if finfo.get("desc"):
+            col.label(text=finfo["desc"][:88])
+
+        # World bounds & dimensions in HU
+        if obj.type == "MESH" and obj.data is not None:
+            pts = [obj.matrix_world @ Vector(c) for c in obj.bound_box]
+            mn = (min(p.x for p in pts), min(p.y for p in pts), min(p.z for p in pts))
+            mx = (max(p.x for p in pts), max(p.y for p in pts), max(p.z for p in pts))
+            dims = (mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2])
+        else:
+            t = obj.matrix_world.translation
+            mn = mx = (t.x, t.y, t.z)
+            dims = (0.0, 0.0, 0.0)
+
+        t = obj.matrix_world.translation
+        rot_deg = tuple(round(math.degrees(a), 1) for a in obj.rotation_euler)
+        b2 = layout.box()
+        c2 = b2.column(align=True)
+        c2.label(text=f"Origin: ({t.x:.1f}, {t.y:.1f}, {t.z:.1f}) HU")
+        c2.label(text=f"Size (W x D x H): {dims[0]:.1f} x {dims[1]:.1f} x {dims[2]:.1f} HU")
+        c2.label(text=f"Bounds: ({mn[0]:.0f}, {mn[1]:.0f}, {mn[2]:.0f}) -> ({mx[0]:.0f}, {mx[1]:.0f}, {mx[2]:.0f})")
+        c2.label(text=f"Angles (deg): {rot_deg[0]}, {rot_deg[1]}, {rot_deg[2]}   |   Scale: ({obj.scale.x:.2f}, {obj.scale.y:.2f}, {obj.scale.z:.2f})")
+
+        if obj.type == "MESH" and obj.data is not None:
+            mesh = obj.data
+            nv = len(mesh.vertices)
+            nf = len(mesh.polygons)
+            mats = [m.name for m in mesh.materials if m is not None]
+            b3 = layout.box()
+            c3 = b3.column(align=True)
+            c3.label(text=f"Geometry: {nv} verts, {nf} faces", icon="MESH_DATA")
+            if mats:
+                c3.label(text="Materials: " + ", ".join(mats[:4]) + (" ..." if len(mats) > 4 else ""))
+
+        kv = {}
+        try:
+            kv = json.loads(obj.get("source_kv_json", "{}") or "{}")
+        except Exception:
+            pass
+        conns = []
+        try:
+            conns = json.loads(obj.get("source_connections_json", "[]") or "[]")
+        except Exception:
+            pass
+        vg = obj.get("source_visgroup", "") or "(None)"
+        b4 = layout.box()
+        c4 = b4.column(align=True)
+        c4.label(text=f"VisGroup: {vg}   |   I/O Outputs: {len(conns)}", icon="OUTLINER")
+        shown = 0
+        for k, v in kv.items():
+            if k == "classname":
+                continue
+            c4.label(text=f"  {k}: {str(v)[:64]}")
+            shown += 1
+            if shown >= 8:
+                break
+
+    def execute(self, context):
+        return {"FINISHED"}
+
+
 CLASSES = (
     HAMMERPP_OT_face_pick_paint_3d,
     HAMMERPP_OT_disp_sew,
@@ -673,6 +766,7 @@ CLASSES = (
     HAMMERPP_OT_drop_to_surface,
     HAMMERPP_OT_view_vmt_source,
     HAMMERPP_OT_recover_autosave,
+    HAMMERPP_OT_object_info,
 )
 
 

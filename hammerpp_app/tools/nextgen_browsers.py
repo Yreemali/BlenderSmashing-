@@ -371,6 +371,7 @@ _PALETTE_ACTIONS = [
     ("Check for Problems (Alt+P)", "OP", "hammerpp.check_problems"),
     ("Face Edit Sheet (Shift+A)", "OP", "hammerpp.face_edit_sheet"),
     ("Object Properties (Alt+Enter)", "OP", "hammerpp.object_properties"),
+    ("Object Information (Size / Coords / Materials / FGD)", "OP", "hammerpp.object_info"),
     ("Open In-Game Preview Window (F6)", "OP", "hammerpp.open_ingame_preview_window"),
     ("Center Viewports on Map (Home)", "OP", "hammerpp.center_on_map"),
     ("Maximize / Restore Viewport (Shift+Z)", "OP", "hammerpp.toggle_maximize_viewport"),
