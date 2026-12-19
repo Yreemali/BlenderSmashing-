@@ -16,6 +16,7 @@ class HAMMERPP_MT_file(bpy.types.Menu):
         layout.operator("hammerpp.recover_autosave", text="Recover Autosave (.vmf)...", icon="FILE_BACKUP")
         layout.separator()
         layout.operator("hammerpp.run_map", text="Run Map... (F9)")
+        layout.operator("hammerpp.compile_and_play_gmod", text="Compile & Play in Garry's Mod (Ctrl+F9)", icon="PLAY")
         layout.separator()
         layout.operator("wm.quit_blender", text="Exit")
 

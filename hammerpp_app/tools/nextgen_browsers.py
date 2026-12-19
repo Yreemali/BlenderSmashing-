@@ -373,6 +373,7 @@ _PALETTE_ACTIONS = [
     ("Close Gaps Between Selected Brushes", "OP", "hammerpp.quick_fix_close_gaps"),
     ("Auto-NODRAW Hidden Faces (Selected)", "OP", "hammerpp.quick_fix_nodraw_hidden"),
     ("Run Map / Compile + Auto-Packer (F9)", "OP", "hammerpp.run_map"),
+    ("Compile & Play in Garry's Mod (Ctrl+F9)", "OP", "hammerpp.compile_and_play_gmod"),
     ("Check for Problems (Alt+P)", "OP", "hammerpp.check_problems"),
     ("Face Edit Sheet (Shift+A)", "OP", "hammerpp.face_edit_sheet"),
     ("Object Properties (Alt+Enter)", "OP", "hammerpp.object_properties"),

@@ -287,6 +287,7 @@ def _bind_hammerpp_viewport_keys(km):
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.open_ingame_preview_window", "F6", "PRESS")))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.center_on_map", "HOME", "PRESS")))
     _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.run_map", "F9", "PRESS")))
+    _ADDON_KEYMAPS.append((km, km.keymap_items.new("hammerpp.compile_and_play_gmod", "F9", "PRESS", ctrl=True)))
 
     # 10. Suppress leaked Blender-only shortcuts (Tab Edit Mode, G Grab, R Rotate, N/T sidebars)
     for leak_key in ("TAB", "G", "R", "N", "T"):

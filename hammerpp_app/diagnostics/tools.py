@@ -88,10 +88,76 @@ class HAMMERPP_OT_show_compile_log(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _find_gmod_maps_dir() -> str:
+    """Locate Garry's Mod `garrysmod/maps` directory across Linux & Windows Steam libraries."""
+    candidates = [
+        os.path.expanduser("~/.local/share/Steam/steamapps/common/GarrysMod/garrysmod/maps"),
+        os.path.expanduser("~/.steam/steam/steamapps/common/GarrysMod/garrysmod/maps"),
+        os.path.expanduser("~/.steam/root/steamapps/common/GarrysMod/garrysmod/maps"),
+        "C:/Program Files (x86)/Steam/steamapps/common/GarrysMod/garrysmod/maps",
+        "C:/Program Files/Steam/steamapps/common/GarrysMod/garrysmod/maps",
+    ]
+    # Also parse Steam libraryfolders.vdf for custom Steam library drives
+    vdf_paths = [
+        os.path.expanduser("~/.local/share/Steam/steamapps/libraryfolders.vdf"),
+        os.path.expanduser("~/.steam/steam/steamapps/libraryfolders.vdf"),
+        "C:/Program Files (x86)/Steam/steamapps/libraryfolders.vdf",
+    ]
+    for vp in vdf_paths:
+        if os.path.isfile(vp):
+            try:
+                import re
+                with open(vp, "r", encoding="utf-8", errors="ignore") as f:
+                    for m in re.finditer(r'"path"\s+"([^"]+)"', f.read()):
+                        lib = m.group(1).replace("\\\\", "/")
+                        candidates.append(os.path.join(lib, "steamapps", "common", "GarrysMod", "garrysmod", "maps"))
+            except Exception:
+                pass
+    for c in candidates:
+        if os.path.isdir(c):
+            return c
+    return ""
+
+
+def _launch_bsp_in_gmod(bsp_path: str, map_name: str, windowed: bool = True,
+                        vis_debug: bool = False, extra_args: str = "-dev -console -novid"):
+    """Copy compiled .bsp (and .prt if present) to Garry's Mod maps/ and launch directly into the map."""
+    import shutil
+    gmod_maps = _find_gmod_maps_dir()
+    if not gmod_maps:
+        return False, "Garry's Mod `garrysmod/maps` folder not found in Steam libraries."
+    dst_bsp = os.path.join(gmod_maps, f"{map_name}.bsp")
+    shutil.copy2(bsp_path, dst_bsp)
+    prt_src = os.path.splitext(bsp_path)[0] + ".prt"
+    if os.path.isfile(prt_src):
+        try:
+            shutil.copy2(prt_src, os.path.join(gmod_maps, f"{map_name}.prt"))
+        except Exception:
+            pass
+
+    args = [a for a in (extra_args or "").split() if a]
+    if windowed:
+        if "-windowed" not in args and "-sw" not in args:
+            args.extend(["-windowed", "-noborder"])
+    if vis_debug:
+        args.extend(["+sv_cheats", "1", "+mat_leafvis", "1"])
+    args.extend(["+map", map_name])
+
+    if os.name == "nt":
+        steam_exe = shutil.which("steam") or "C:/Program Files (x86)/Steam/steam.exe"
+        cmd = [steam_exe, "-applaunch", "4000", *args]
+    else:
+        steam_exe = shutil.which("steam") or "/usr/bin/steam"
+        cmd = [steam_exe, "-applaunch", "4000", *args]
+
+    subprocess.Popen(cmd, start_new_session=True)
+    return True, f"Copied {dst_bsp} & launched Garry's Mod: {' '.join(cmd)}"
+
+
 class HAMMERPP_OT_run_map(bpy.types.Operator):
     bl_idname = "hammerpp.run_map"
     bl_label = "Run Map (F9)"
-    bl_description = "Compile map with vbsp, vvis, and vrad (Normal & Expert Mode presets, F9)"
+    bl_description = "Compile map with vbsp, vvis, vrad and optionally launch directly in Garry's Mod (F9)"
 
     preset: bpy.props.EnumProperty(
         name="Compile Preset",
@@ -122,11 +188,38 @@ class HAMMERPP_OT_run_map(bpy.types.Operator):
         description="Optional extra flags passed to compilers (e.g. -final -staticproplighting)",
     )
     auto_pack: bpy.props.BoolProperty(name="Auto-Pack Custom Assets into BSP (LUMP 40)", default=True)
-    run_game: bpy.props.BoolProperty(name="Launch Map in Garry's Mod after compile", default=False)
+    run_game: bpy.props.BoolProperty(name="Launch Map in Garry's Mod after compile", default=True)
+    gmod_windowed: bpy.props.BoolProperty(name="Windowed Borderless (-windowed -noborder)", default=True)
+    gmod_vis_debug: bpy.props.BoolProperty(
+        name="Visleaf Debug Overlay in GMod (+mat_leafvis 1)",
+        description="Automatically enables sv_cheats 1 and mat_leafvis 1 in Garry's Mod to inspect hint/visleaf cuts live",
+        default=False,
+    )
+    gmod_args: bpy.props.StringProperty(name="GMod Launch Args", default="-dev -console -novid")
     show_log_when_done: bpy.props.BoolProperty(name="Show Compile Log Window", default=True)
 
     def invoke(self, context, event):
-        return context.window_manager.invoke_props_dialog(self, width=420)
+        return context.window_manager.invoke_props_dialog(self, width=460)
+
+    def draw(self, context):
+        layout = self.layout
+        layout.prop(self, "preset")
+        col = layout.column(align=True)
+        col.prop(self, "run_vbsp")
+        col.prop(self, "smart_hint")
+        col.prop(self, "smart_optimize_compile")
+        col.prop(self, "run_vvis")
+        col.prop(self, "run_vrad")
+        layout.prop(self, "extra_args")
+        layout.prop(self, "auto_pack")
+        layout.separator()
+        box = layout.box()
+        box.prop(self, "run_game")
+        if self.run_game:
+            box.prop(self, "gmod_windowed")
+            box.prop(self, "gmod_vis_debug")
+            box.prop(self, "gmod_args")
+        layout.prop(self, "show_log_when_done")
 
     def execute(self, context):
         st = context.scene.hammerpp
@@ -138,7 +231,8 @@ class HAMMERPP_OT_run_map(bpy.types.Operator):
             opt_vmf = os.path.splitext(vmf_path)[0] + "_optimized.vmf"
             smart_optimizer.export_optimized_vmf_non_destructive(context, opt_vmf)
             vmf_path = opt_vmf
-        elif not os.path.exists(vmf_path):
+        else:
+            # Always export current scene edits (including newly placed hints/brushes) before compiling!
             vmf_bridge.export_scene_to_vmf(context, vmf_path)
 
         exe_ext = ".exe" if os.name == "nt" else ""
@@ -191,6 +285,9 @@ class HAMMERPP_OT_run_map(bpy.types.Operator):
         st.last_compile_log = f"Compiling {vmf_path}...\n"
         show_popup = self.show_log_when_done
         launch_game = self.run_game
+        gmod_windowed = self.gmod_windowed
+        gmod_vis_debug = self.gmod_vis_debug
+        gmod_args = self.gmod_args
         do_autopack = self.auto_pack
         state_box = {"idx": 0, "proc": None, "logs": [], "leaked": False}
 
@@ -224,16 +321,22 @@ class HAMMERPP_OT_run_map(bpy.types.Operator):
                                 scene_st.last_compile_log = "\n".join(state_box["logs"])
                         scene_st.compile_status = f"Compile OK: {map_name}.bsp"
                         if launch_game and os.path.isfile(bsp_path):
-                            import shutil
-                            gmod_maps = os.path.expanduser("~/.local/share/Steam/steamapps/common/GarrysMod/garrysmod/maps")
-                            if os.path.isdir(gmod_maps):
-                                try:
-                                    shutil.copy2(bsp_path, os.path.join(gmod_maps, f"{map_name}.bsp"))
-                                    subprocess.Popen(["steam", "-applaunch", "4000", "+map", map_name])
+                            try:
+                                ok, msg = _launch_bsp_in_gmod(
+                                    bsp_path, map_name,
+                                    windowed=gmod_windowed,
+                                    vis_debug=gmod_vis_debug,
+                                    extra_args=gmod_args,
+                                )
+                                state_box["logs"].append(f"=== GARRY'S MOD IN-GAME PREVIEW ===\n{msg}")
+                                scene_st.last_compile_log = "\n".join(state_box["logs"])
+                                if ok:
                                     scene_st.compile_status = f"Launched in Garry's Mod: {map_name}"
-                                except Exception as exc:
-                                    state_box["logs"].append(f"Launch game failed: {exc}")
-                                    scene_st.last_compile_log = "\n".join(state_box["logs"])
+                                else:
+                                    scene_st.compile_status = f"Compile OK (GMod not found): {map_name}.bsp"
+                            except Exception as exc:
+                                state_box["logs"].append(f"Launch game failed: {exc}")
+                                scene_st.last_compile_log = "\n".join(state_box["logs"])
                     _redraw_all()
                     if show_popup:
                         try:
@@ -282,12 +385,35 @@ class HAMMERPP_OT_run_map(bpy.types.Operator):
         return {"FINISHED"}
 
 
+class HAMMERPP_OT_compile_and_play_gmod(bpy.types.Operator):
+    """1-Click Fast Compile + Auto-Copy BSP + Launch directly into Garry's Mod (Ctrl+F9)."""
+    bl_idname = "hammerpp.compile_and_play_gmod"
+    bl_label = "Compile & Play in Garry's Mod (Ctrl+F9)"
+    bl_description = "Quickly compile the current map (vbsp -smarthint + vvis -fast + vrad -fast), copy .bsp to Garry's Mod maps/, and launch directly into the map"
+
+    def execute(self, context):
+        return bpy.ops.hammerpp.run_map(
+            "EXEC_DEFAULT",
+            preset="FAST",
+            run_vbsp=True,
+            smart_hint=True,
+            run_vvis=True,
+            run_vrad=True,
+            auto_pack=True,
+            run_game=True,
+            gmod_windowed=True,
+            gmod_vis_debug=False,
+            show_log_when_done=False,
+        )
+
+
 CLASSES = (
     HAMMERPP_OT_check_problems,
     HAMMERPP_OT_load_pointfile,
     HAMMERPP_OT_unload_pointfile,
     HAMMERPP_OT_show_compile_log,
     HAMMERPP_OT_run_map,
+    HAMMERPP_OT_compile_and_play_gmod,
 )
 
 
