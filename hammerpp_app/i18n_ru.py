@@ -66,9 +66,14 @@ class _TrLayout:
         return self._lay.operator(operator, *args, **kwargs)
 
     def prop(self, data, prop, *args, **kwargs):
+        data = getattr(data, "_obj", data)
         if "text" in kwargs and isinstance(kwargs["text"], str):
             kwargs["text"] = tr(kwargs["text"])
         return self._lay.prop(data, prop, *args, **kwargs)
+
+    def template_color_picker(self, data, prop, *args, **kwargs):
+        data = getattr(data, "_obj", data)
+        return self._lay.template_color_picker(data, prop, *args, **kwargs)
 
     def label(self, *args, **kwargs):
         if "text" in kwargs and isinstance(kwargs["text"], str):
@@ -201,6 +206,9 @@ _RU_STRINGS = {
     "Propper++ (Brushes to .mdl)...": "Propper++ (браши в .mdl)...",
     "3D Transform Gizmo": "3D-гизмо трансформации",
     "Move": "Сдвиг",
+    "Move (3D Gizmo)": "Переместить (3D-гизмо)",
+    "Rotate (3D Gizmo)": "Повернуть (3D-гизмо)",
+    "Scale / Resize (3D Gizmo)": "Изменить размер (3D-гизмо)",
     "Rot": "Повор.",
     "Scale": "Масшт.",
     "Loc/Glb": "Лок/Глоб",
@@ -384,7 +392,9 @@ def _patch_ui_draw_methods():
                 cls.bl_label = tr(_ORIG_LABELS[name])
             except Exception:
                 pass
-        if not getattr(cls, "_hammerpp_i18n_wrapped", False) and hasattr(cls, "draw"):
+        # Never wrap HAMMERPP_OT_* with _ProxySelf: Operator.draw() passes `self` to layout.prop(self, ...)
+        # which requires a real bpy.types.Operator RNA object!
+        if name.startswith(("HAMMERPP_MT_", "HAMMERPP_PT_")) and not getattr(cls, "_hammerpp_i18n_wrapped", False) and hasattr(cls, "draw"):
             orig_draw = cls.draw
 
             def _make_wrapped(fn):

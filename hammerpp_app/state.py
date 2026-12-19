@@ -307,7 +307,7 @@ class HammerPPState(bpy.types.PropertyGroup):
         update=_on_lighting_option_change,
     )
     skyname: StringProperty(name="Skybox Texture Name", default="sky_day01_01")
-    show_3d_gizmo: BoolProperty(name="Toggle 3D Gizmo", default=False, update=_on_display_filter_change)
+    show_3d_gizmo: BoolProperty(name="Toggle 3D Gizmo", default=True, update=_on_display_filter_change)
     show_toolbrushes: BoolProperty(name="Toggle Toolbrushes", default=True, update=_on_display_filter_change)
     show_io_lines: BoolProperty(name="Toggle I/O Connection Lines", default=False, update=_on_display_filter_change)
     show_heatmap: BoolProperty(name="Optimization Heatmap", default=False, update=_on_display_filter_change)

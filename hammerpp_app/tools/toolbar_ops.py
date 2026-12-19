@@ -38,18 +38,30 @@ class HAMMERPP_OT_ungroup_selection(bpy.types.Operator):
         return {"FINISHED"}
 
 
+def _refresh_hide_viewports(context):
+    from ..viewport import gpu_2d_renderer, gpu_3d_renderer
+    gpu_2d_renderer.invalidate_2d_wire_cache()
+    gpu_3d_renderer.invalidate_3d_cache()
+    if not bpy.app.background and context.screen:
+        for a in context.screen.areas:
+            if a.type == "VIEW_3D":
+                a.tag_redraw()
+
+
 class HAMMERPP_OT_quickhide_selected(bpy.types.Operator):
     bl_idname = "hammerpp.quickhide_selected"
     bl_label = "QuickHide Selected (H)"
-    bl_options = {"REGISTER", "UNDO"}
+    bl_options = {"UNDO"}
 
     def execute(self, context):
+        sel = [o for o in context.view_layer.objects if o is not None and o.select_get()]
         count = 0
-        for obj in list(context.selected_objects):
+        for obj in sel:
             obj["source_quickhidden"] = True
             obj.hide_viewport = True
             obj.select_set(False)
             count += 1
+        _refresh_hide_viewports(context)
         self.report({"INFO"}, f"QuickHid {count} object(s)")
         return {"FINISHED"}
 
@@ -57,16 +69,17 @@ class HAMMERPP_OT_quickhide_selected(bpy.types.Operator):
 class HAMMERPP_OT_quickhide_unselected(bpy.types.Operator):
     bl_idname = "hammerpp.quickhide_unselected"
     bl_label = "QuickHide Unselected (Shift+H)"
-    bl_options = {"REGISTER", "UNDO"}
+    bl_options = {"UNDO"}
 
     def execute(self, context):
-        sel = set(context.selected_objects)
+        sel = {o for o in context.view_layer.objects if o is not None and o.select_get()}
         count = 0
         for obj in context.scene.objects:
             if obj not in sel and not obj.hide_viewport:
                 obj["source_quickhidden"] = True
                 obj.hide_viewport = True
                 count += 1
+        _refresh_hide_viewports(context)
         self.report({"INFO"}, f"QuickHid {count} unselected object(s)")
         return {"FINISHED"}
 
@@ -74,15 +87,16 @@ class HAMMERPP_OT_quickhide_unselected(bpy.types.Operator):
 class HAMMERPP_OT_quickhide_unhide_all(bpy.types.Operator):
     bl_idname = "hammerpp.quickhide_unhide_all"
     bl_label = "Unhide All QuickHidden (U)"
-    bl_options = {"REGISTER", "UNDO"}
+    bl_options = {"UNDO"}
 
     def execute(self, context):
         count = 0
         for obj in context.scene.objects:
-            if obj.get("source_quickhidden", False):
+            if obj.get("source_quickhidden", False) or obj.hide_viewport:
                 obj["source_quickhidden"] = False
                 obj.hide_viewport = False
                 count += 1
+        _refresh_hide_viewports(context)
         self.report({"INFO"}, f"Unhid {count} QuickHidden object(s)")
         return {"FINISHED"}
 

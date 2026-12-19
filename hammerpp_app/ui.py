@@ -192,13 +192,25 @@ class HAMMERPP_MT_context_menu(bpy.types.Menu):
 
     def draw(self, context):
         layout = self.layout
-        sel = [o for o in context.view_layer.objects if o.select_get()]
+        layout.operator_context = "INVOKE_DEFAULT"
+        sel = [o for o in context.view_layer.objects if o is not None and o.select_get()]
         if sel:
             layout.operator("hammerpp.delete_selected", text="Delete   (Del)", icon="TRASH")
             layout.operator("hammerpp.paste_special", text="Paste Special...   (Ctrl+Shift+V)", icon="PASTEDOWN")
             layout.separator()
-            layout.operator("ed.undo", text="Undo   (Ctrl+Z)", icon="LOOP_BACK")
-            layout.operator("ed.redo", text="Redo   (Ctrl+Y)", icon="LOOP_FORWARDS")
+            layout.operator("hammerpp.safe_undo", text="Undo   (Ctrl+Z)", icon="LOOP_BACK")
+            layout.operator("hammerpp.safe_redo", text="Redo   (Ctrl+Y)", icon="LOOP_FORWARDS")
+            layout.separator()
+            op_gm = layout.operator("hammerpp.gizmo_set_mode", text="Move (3D Gizmo)", icon="OBJECT_ORIGIN")
+            op_gm.mode = "MOVE"
+            op_gm.toggle_local = False
+            op_gr = layout.operator("hammerpp.gizmo_set_mode", text="Rotate (3D Gizmo)", icon="DRIVER_ROTATIONAL_DIFFERENCE")
+            op_gr.mode = "ROTATE"
+            op_gr.toggle_local = False
+            op_gs = layout.operator("hammerpp.gizmo_set_mode", text="Scale / Resize (3D Gizmo)", icon="FULLSCREEN_ENTER")
+            op_gs.mode = "SCALE"
+            op_gs.toggle_local = False
+            layout.operator("hammerpp.transform_dialog", text="Transform...   (Ctrl+M)", icon="ORIENTATION_GIMBAL")
             layout.separator()
             layout.operator("hammerpp.make_hollow", text="Make Hollow...", icon="MOD_SOLIDIFY")
             layout.operator("hammerpp.merge_brushes", text="Merge Brushes   (Ctrl+Shift+M)", icon="MOD_BOOLEAN")
@@ -213,7 +225,6 @@ class HAMMERPP_MT_context_menu(bpy.types.Menu):
             layout.operator("hammerpp.snap_vertices_to_grid", text="Snap to Grid", icon="SNAP_GRID")
             layout.operator("hammerpp.quick_fix_selected", text="Quick-Fix Selected (All)", icon="TOOL_SETTINGS")
             layout.operator("hammerpp.quick_fix_close_gaps", text="Close Gaps (Selected)", icon="MOD_BUILD")
-            layout.operator("hammerpp.transform_dialog", text="Transform...   (Ctrl+M)", icon="ORIENTATION_GIMBAL")
             op_ce = layout.operator("hammerpp.center_views_on_selection", text="Center Views on Selection   (Ctrl+E)", icon="PIVOT_CURSOR")
             op_ce.mode_3d = False
             op_fx = layout.operator("hammerpp.flip_objects", text="Flip Horizontally   (Ctrl+L)", icon="MOD_MIRROR")
@@ -231,8 +242,8 @@ class HAMMERPP_MT_context_menu(bpy.types.Menu):
             layout.operator("hammerpp.color_picker", text="Color Picker...   (C)", icon="COLOR")
             layout.operator("hammerpp.object_properties", text="Properties   (Alt+Enter)", icon="PROPERTIES")
         else:
-            layout.operator("ed.undo", text="Undo   (Ctrl+Z)", icon="LOOP_BACK")
-            layout.operator("ed.redo", text="Redo   (Ctrl+Y)", icon="LOOP_FORWARDS")
+            layout.operator("hammerpp.safe_undo", text="Undo   (Ctrl+Z)", icon="LOOP_BACK")
+            layout.operator("hammerpp.safe_redo", text="Redo   (Ctrl+Y)", icon="LOOP_FORWARDS")
             layout.separator()
             layout.operator("hammerpp.create_box_brush", text="Create Block Brush", icon="MESH_CUBE")
             layout.operator("hammerpp.model_browser", text="Insert Model...", icon="OUTLINER_OB_MESH")
@@ -310,9 +321,11 @@ def draw_hammerpp_topbar(self, context):
 # ==================== ROW 2 FULL-WIDTH HAMMER++ ICON TOOLBAR (Native INFO_HT_header, All 10 Groups) ====================
 
 def draw_hammerpp_row2_toolbar(self, context):
-    layout = self.layout
+    from . import i18n_ru
+    layout = i18n_ru.wrap(self.layout)
     st = context.scene.hammerpp
     row = layout.row(align=True)
+    row.operator_context = "INVOKE_DEFAULT"
 
     # 1. Grid & Window State (IDR_MAPDOC_VALVE)
     g1 = row.row(align=True)
@@ -325,10 +338,25 @@ def draw_hammerpp_row2_toolbar(self, context):
 
     row.separator(factor=0.6)
 
-    # 2. Undo / Redo (IDR_UNDOREDO)
+    # 2. Undo / Redo (Safe Hammer++ Undo)
     g2 = row.row(align=True)
-    g2.operator("ed.undo", text="", icon="LOOP_BACK")
-    g2.operator("ed.redo", text="", icon="LOOP_FORWARDS")
+    g2.operator("hammerpp.safe_undo", text="", icon="LOOP_BACK")
+    g2.operator("hammerpp.safe_redo", text="", icon="LOOP_FORWARDS")
+
+    row.separator(factor=0.6)
+
+    # 2b. 3D Transform Gizmo: Move / Rotate / Scale / Transform Dialog
+    g2b = row.row(align=True)
+    op_mv = g2b.operator("hammerpp.gizmo_set_mode", text="Move", icon="OBJECT_ORIGIN")
+    op_mv.mode = "MOVE"
+    op_mv.toggle_local = False
+    op_rt = g2b.operator("hammerpp.gizmo_set_mode", text="Rot", icon="DRIVER_ROTATIONAL_DIFFERENCE")
+    op_rt.mode = "ROTATE"
+    op_rt.toggle_local = False
+    op_sc = g2b.operator("hammerpp.gizmo_set_mode", text="Scale", icon="FULLSCREEN_ENTER")
+    op_sc.mode = "SCALE"
+    op_sc.toggle_local = False
+    g2b.operator("hammerpp.transform_dialog", text="", icon="ORIENTATION_GIMBAL")
 
     row.separator(factor=0.6)
 
